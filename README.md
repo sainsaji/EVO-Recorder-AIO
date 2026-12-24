@@ -88,7 +88,8 @@ EVO Recorder AIO is free and open source. If it is useful to you, you can suppor
 Licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)).
 
 - [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom): SDK and elfldr
-- BVRE-PS5: the capture call sequence
+- [BVRE-PS5](https://github.com/Diner0l/BVRE-PS5) by Diner0l: the capture call sequence and options were learned from it
+- [PlayBridge](https://github.com/ramalhoboss/PlayBridge) by ramalhoboss: the project BVRE-PS5's capture payload is based on
 - etaHEN: the approach for hooking the menu process
 - HDE64 by Vyacheslav Patkov: instruction length decoder
 
