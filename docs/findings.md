@@ -222,3 +222,15 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
     Cause: max QP 16 does not let the encoder shrink frames to fit.
 49. rec helper v11: max QP 51 at every resolution for Maximum. Calm screen, 15.1 s: no gaps: pass.
     **Not proven in gameplay yet.**
+
+50. User's recording rec_20261224_225353: Maximum, rec helper v11, driving in GTA VI, 94.3 s, 722 MB = 27.5 GB/hour,
+    sound fine. **Fail, 49's fix was wrong:** 30 single frames missing, each after a keyframe over 1984 KB, and
+    **two freezes, 3.8 s and 0.8 s**: each began exactly when a keyframe was due, then nearly empty
+    frames repeating the old picture until a keyframe came. The largest-frame setting is where
+    the encoder drops, not a size it aims for. The rate itself is held now that max QP is 51.
+51. Real keyframes re-encoded with x264: QP 6 at most 2110 KB, QP 18 at most 972 KB (from decoded
+    pictures, so the encoder's own are somewhat bigger).
+    rec helper v12: Maximum's min QP 18 (4K: 24, a guess). Same calm screen: keyframes 424 -> 172 KB,
+    no gaps, no empty frames: the setting is obeyed. **Gameplay not proven yet.**
+52. `tools/check_clip.py <file>` finds missing frames and freezes. High (min QP not set, largest frame
+    1 MB) could have the same trouble in busy scenes; no gameplay recording at High to check yet.

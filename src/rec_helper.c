@@ -77,7 +77,7 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #ifndef EVO_REC_HELPER_PORT
 #define EVO_REC_HELPER_PORT 9787
 #endif
-#define REC_VERSION         11   /* include/evo_rec.h EVO_REC_VERSION */
+#define REC_VERSION         12   /* include/evo_rec.h EVO_REC_VERSION */
 #define SHELLUI_AGENT_VERSION 22 /* helpers/shellui_agent.c AGENT_VERSION */
 #define CONF_PATH           "/data/evo/rec_helper.conf"
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
@@ -281,9 +281,10 @@ static int gb_per_hour(uint32_t bitrate)
     return (int)((uint64_t)bitrate * 465 / 1000000 / 1000 + 1);
 }
 
-/* Maximum: rates learned from BVRE-PS5, but not its max_qp 16: with that the
- * encoder cannot shrink a busy keyframe below frame_bytes, and each one over it
- * cost the next frame (and 129 Mbit/s instead of 100).
+/* Maximum: rates learned from BVRE-PS5, but not its QP range 6-16. The encoder
+ * does not shrink a keyframe to frame_bytes: one over it costs the next frame,
+ * or it repeats the old picture until one fits (seen: 3.8 s). min_qp keeps them
+ * well below; 18 is about half of 6's size in GTA VI. 4K is a guess.
  * High: 50 / 30 / 20 Mbit/s; Standard: half; Low: a quarter. minqp 14 keeps 4K keyframes
  * under the frame budget. */
 static struct quality pick_quality(uint32_t out_mode, enum preset preset)
@@ -306,7 +307,7 @@ static struct quality pick_quality(uint32_t out_mode, enum preset preset)
         q.peak = q.bitrate * 2;
         q.initial = 8000000;
         q.frame_bytes = MAX_FRAME_BUDGET;
-        q.min_qp = q.res == RES_2160P ? 14 : 6;
+        q.min_qp = q.res == RES_2160P ? 24 : 18;
     }
     return q;
 }
