@@ -155,7 +155,7 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
     emit(kind, reg, w, exc ? NULL : as);
     if (strncmp(w, "VshNMCaptureMenu", 16) == 0)
         g_menu_reg = reg;
-    if (reg == g_menu_reg && as && !exc && strstr(w, "GetRunningAppList")) {
+    if (reg == g_menu_reg && as && !exc && (strstr(w, "GetRunningAppList") || strstr(w, "IsManualVideoRecording"))) {
         char a[64];
         int res;
         put_mstr(a, sizeof a, as);

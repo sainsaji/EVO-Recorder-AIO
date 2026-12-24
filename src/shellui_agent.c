@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 8   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 9   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -192,7 +192,7 @@ static void do_toggle(void)
     if (strncmp(r, "STARTED", 7) == 0) {
         char name[96] = "", res[16] = "";
         sscanf(r, "STARTED %95s %15s", name, res);
-        toast("EVO is recording%s%s.\nCreate > Start Recording again to stop.", res[0] ? " " : "",
+        toast("EVO is recording%s%s.\nCreate > Stop Recording to stop.", res[0] ? " " : "",
               res);
     } else if (strncmp(r, "STOPPED", 7) == 0) {
         char name[96] = "";
@@ -452,6 +452,8 @@ static int evo_takes_it(void)
     return rec_request("PING", r, sizeof r, 300) == 0 && strncmp(r, "EVO-REC", 7) == 0;
 }
 
+static int evo_recording(void);
+
 static void hook_start(MonoObject *self, MonoObject *promise)
 {
     if (!evo_takes_it()) {
@@ -471,8 +473,11 @@ static void hook_stop(MonoObject *self, MonoObject *promise)
         orig_stop(self, promise);
         return;
     }
-    mark("StopVideoRecording -> EVO");
-    request_toggle();
+    /* already ended by itself (disk full, mode change): a toggle would start one */
+    int rec = evo_recording();
+    mark("StopVideoRecording -> EVO%s", rec ? "" : " (not recording)");
+    if (rec)
+        request_toggle();
     resolve_promise(promise);
 }
 
@@ -566,15 +571,39 @@ static int find16(const struct mstr *s, const char *pat)
     return -1;
 }
 
+/* s with the text at index at (length lf) replaced by ASCII to; s if it fails. */
+static struct mstr *splice16(struct mstr *s, int at, int lf, const char *to)
+{
+    uint16_t buf[2100];
+    int lt = (int)strlen(to), tail = s->len - at - lf, n = at;
+    if (at < 0 || tail < 0 || s->len - lf + lt > 2100)
+        return s;
+    memcpy(buf, s->ch, at * 2);
+    for (int i = 0; i < lt; ++i)
+        buf[n++] = (uint8_t)to[i];
+    memcpy(buf + n, s->ch + at + lf, tail * 2);
+    struct mstr *r = m_str16(m_root(), buf, n + tail);
+    return r ? r : s;
+}
+
 /* ReactBridge.CallFunction(module, method, args): events into any RN app. */
 __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod, struct mstr *meth,
                                                    struct mstr *args)
 {
     static const char from[] = "\\\"request\\\":\\\"system\\\"", to[] = "\\\"request\\\":\\\"game\\\"";
-    uint16_t buf[2048];
+    static const char idle[] = "\"progress\": \"idle\"", busy[] = "\"progress\": \"recording\"";
     (void)mod;
-    if (!args || !meth || meth->len != 4 || meth->ch[0] != 'e' || args->len > 2000 ||
-        find16(args, "urlVshNMApplicationLinkingPS") < 0 ||
+    if (!args || !meth || meth->len != 4 || meth->ch[0] != 'e' || args->len > 2000)
+        return args;
+    /* Sony's recorder is idle while EVO records: the menu then offers Start.
+     * Told "recording", it shows its own Stop Recording. */
+    if (find16(args, "\"onUpdateRecordingState\"") >= 0) {
+        int at = find16(args, idle);
+        if (at < 0 || file_exists(SONY_FLAG) || !evo_recording())
+            return args;
+        return splice16(args, at, sizeof idle - 1, busy);
+    }
+    if (find16(args, "urlVshNMApplicationLinkingPS") < 0 ||
         find16(args, "pscapturemenu:main?userId") < 0)
         return args;
     g_menu_bridge = NULL;
@@ -583,14 +612,8 @@ __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod,
         mark("menu opened: %s", at < 0 ? "in an app" : "system screen, left to the PS5");
         return args;
     }
-    int n = at, lf = sizeof from - 1, lt = sizeof to - 1;
-    memcpy(buf, args->ch, at * 2);
-    for (int i = 0; i < lt; ++i)
-        buf[n++] = to[i];
-    memcpy(buf + n, args->ch + at + lf, (args->len - at - lf) * 2);
-    n += args->len - at - lf;
-    struct mstr *r = m_str16(m_root(), buf, n);
-    if (!r)
+    struct mstr *r = splice16(args, at, sizeof from - 1, to);
+    if (r == args)
         return args;
     g_menu_at = time(NULL);
     g_menu_bridge = self;

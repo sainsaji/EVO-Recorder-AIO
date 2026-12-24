@@ -5,8 +5,8 @@ Screens below were checked in frames recorded from the HDMI output.
 
 ## 2026-12-24: what greys Create > Start New Recording
 
-**Status: found and fixed in agent v8 (button lit on the home screen). A real
-press there is not tested yet.**
+**Status: found and fixed in agent v8. Pressed on the home screen by the user:
+started, second press stopped, 639 frames / 10.7 s saved.**
 
 The menu's JS enables Start New Recording only when both are true:
 
@@ -87,8 +87,29 @@ without the recorder, nothing is changed.
 
 ### Open
 
-- Pressing the button on the home screen, and pressing it again to stop.
-- With nothing at all running, and after a ShellUI restart: not tested with v8.
+- With nothing at all running, and after a ShellUI restart: not tested.
 - "Save recent gameplay" lights up too. It is still Sony's and has nothing to
   save on the home screen; what it does there is untested.
 - Scenes a game blocks (`VideoClip = 1`) are still left greyed.
+
+## 2026-12-24: the menu says "Start New Recording" while recording
+
+The second press arrived as `StartVideoRecording`: the menu did not know. It
+goes by `progress` in `onUpdateRecordingState`, which is Sony's recorder's.
+
+| # | Rewritten (on top of the home screen fix) | Menu |
+|---|---|---|
+| 17 | `IsManualVideoRecording`: true | Stop Recording, greyed |
+| 18 | `progress`: recording | Stop Recording, enabled |
+| 19 | both | Stop Recording, enabled |
+
+Agent v9 changes `progress` from idle to recording while rec_helper records. A
+menu that is already open switches too. A Stop press when nothing is recording
+no longer sends TOGGLE, which would have started a recording.
+
+| # | Agent v9, no rules | Menu |
+|---|---|---|
+| 20 | opened while recording | Stop Recording, enabled |
+| 21 | opened while idle, recording then started | changes to Stop Recording |
+
+Open: a real press on Stop Recording; the same inside a game.
