@@ -10,7 +10,7 @@ if not r.startswith("OK rec_"): sys.exit("not started")
 name = r.split()[1] + ".ts"
 if "open" in sys.argv[2:]:
     subprocess.run([sys.executable, "tools/send.py", "build/open_uri.elf"], check=True)
-time.sleep(4)
+time.sleep(float(os.environ.get("SHOT_SECS", "4")))
 r = cmd("STOP"); print(r)
 f = ftplib.FTP(); f.connect(IP, 2121, 10); f.login()
 f.cwd("/data/evo/recordings")

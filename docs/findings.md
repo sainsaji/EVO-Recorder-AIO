@@ -1,6 +1,6 @@
-# Findings
+# EVO Recording: findings
 
-Console: firmware 13.60, ShellUI pid 59 throughout (no crash, no restart).
+Console: firmware 13.60. ShellUI never crashed; it was restarted once on purpose.
 Screens below were checked in frames recorded from the HDMI output.
 
 ## 2026-12-24: what greys Create > Start New Recording
@@ -87,7 +87,6 @@ without the recorder, nothing is changed.
 
 ### Open
 
-- With nothing at all running, and after a ShellUI restart: not tested.
 - "Save recent gameplay" lights up too. It is still Sony's and has nothing to
   save on the home screen; what it does there is untested.
 - Scenes a game blocks (`VideoClip = 1`) are still left greyed.
@@ -112,4 +111,35 @@ no longer sends TOGGLE, which would have started a recording.
 | 20 | opened while recording | Stop Recording, enabled |
 | 21 | opened while idle, recording then started | changes to Stop Recording |
 
-Open: a real press on Stop Recording; the same inside a game.
+A real press on Stop Recording worked (user, home screen): 589 frames, 9.8 s.
+
+## 2026-12-24: resolution and EVO name in the menu
+
+Labels reach C# as `{"id": "msgid_...", "prefix": ...}` through
+`ReactTextShadowNode.SetTextObjectToTranslate`, and templates
+(`"textValue": "%0%%1%"`, `"values"`) work there. The agent wraps the PS5's
+label, so it stays in the system language. Labels are one line: text after a
+line break is cut off. New elements or a logo would need the encrypted JS.
+
+**v9 only worked with an app in the background.** With none, the PS5 sends
+`onUpdateRecordingState` once per opening and the menu resets itself about
+0.3 s later, back to Start. The agent now sends the state itself every second
+(`CaptureMenuModule.EventDispatch`) while the menu is open and we record.
+
+| # | Case, nothing running unless noted | Menu |
+|---|---|---|
+| 22 | `progress`: recording, sent once | back to the normal menu |
+| 23 | 22 + `IsManualVideoRecording`: true | Stop, but not selected |
+| 24 | repeated, `elapsedTime`: 0 | Stop, greyed |
+| 25 | repeated, real `elapsedTime` | Stop, enabled |
+| 26 | 25 after a ShellUI restart, opened while recording | Stop, enabled, with resolution |
+| 27 | 25 after a ShellUI restart, opened before recording | switches to Stop, enabled |
+
+- Replaced agents kept their repeater running and sent old values, which made
+  the button flicker. A repeater now ends once a newer agent is in.
+- `kernel_mprotect` failed once right after an injection; it is now retried.
+- The detour can now move `mov reg,[rip+x]` and a `call` in last place.
+- After killing SceShellUI it came back by itself and the recorder hooked it.
+
+Open: the same inside a game; the Start label (needs the pad to select it);
+other output modes than 1440p.

@@ -21,6 +21,8 @@ LDR="src/elfldr/elfldr.c src/elfldr/pt.c"
 ( $CC $F -o build/trace_agent.elf src/trace_agent.c src/hde64/hde64.c -lpthread
   to_h build/trace_agent.elf build/gen_t/agent_elf.h agent_elf
   $CC $F -Ibuild/gen_t -o build/inject_trace.elf src/inject.c $LDR -lpthread ) & p2=$!
-( $CC $F -o build/recrelay.elf src/recrelay.c ) & p3=$!
+( $CC $F -o build/recrelay.elf src/recrelay.c
+  $CC $F -o build/restart_shellui.elf src/restart_shellui.c
+  $CC $F -o build/open_uri.elf src/open_uri.c -lSceSystemService -lSceUserService ) & p3=$!
 wait $p1; wait $p2; wait $p3
 ls -l build/*.elf

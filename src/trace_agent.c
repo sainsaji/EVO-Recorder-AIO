@@ -144,6 +144,13 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
     if (exc || !s)
         return;
     size_t n = put_mstr(w, 100, s);
+    if (reg == g_menu_reg && strstr(w, "UIManager")) {
+        /* the menu's own views: only those that carry text */
+        struct mstr *t = args ? (struct mstr *)m_to_string(args, &exc) : NULL;
+        if (!exc && t && (find16(t, "\"text\"") >= 0 || find16(t, "msgid_") >= 0))
+            emit("UI ", reg, w, t);
+        return;
+    }
     if (noisy(w))
         return;
     s = m_invoke(g_getmeth, reg, a2, &exc);

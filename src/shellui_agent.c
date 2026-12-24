@@ -1,5 +1,5 @@
 /*
- * shellui_agent.c - EVO's agent inside SceShellUI: the PS5 Create menu's
+ * shellui_agent.c - EVO Recording's agent inside SceShellUI: the PS5 Create menu's
  * "Start Recording" records with EVO's recorder (rec_helper.c).
  *
  * rec_helper.c runs this ELF inside the SceShellUI process with elfldr's
@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 9   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 17   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -192,7 +192,7 @@ static void do_toggle(void)
     if (strncmp(r, "STARTED", 7) == 0) {
         char name[96] = "", res[16] = "";
         sscanf(r, "STARTED %95s %15s", name, res);
-        toast("EVO is recording%s%s.\nCreate > Stop Recording to stop.", res[0] ? " " : "",
+        toast("EVO Recording: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
               res);
     } else if (strncmp(r, "STOPPED", 7) == 0) {
         char name[96] = "";
@@ -200,9 +200,9 @@ static void do_toggle(void)
         double secs = 0;
         sscanf(r, "STOPPED %95s %d %lf", name, &frames, &secs);
         int s = (int)(secs + 0.5);
-        toast("EVO recording saved (%d:%02d).\nEVO > Browse > Recordings", s / 60, s % 60);
+        toast("EVO Recording: saved (%d:%02d).\nEVO > Browse > Recordings", s / 60, s % 60);
     } else {
-        toast("EVO recording: %s", strncmp(r, "ERR ", 4) == 0 ? r + 4 : r);
+        toast("EVO Recording: %s", strncmp(r, "ERR ", 4) == 0 ? r + 4 : r);
     }
 }
 
@@ -245,6 +245,10 @@ static void *(*m_field)(void *, const char *);
 static uint32_t (*m_field_offset)(void *);
 struct mstr;
 static struct mstr *(*m_str16)(void *, const uint16_t *, int32_t);
+static MonoObject *(*m_to_string)(MonoObject *, MonoObject **);
+static MonoObject *(*m_str_new)(void *, const char *);
+static uint32_t (*m_gch_new)(MonoObject *, int);
+static MonoObject *(*m_gch_target)(uint32_t);
 
 static int bind_mono(void)
 {
@@ -271,6 +275,10 @@ static int bind_mono(void)
     B(m_field, "mono_class_get_field_from_name");
     B(m_field_offset, "mono_field_get_offset");
     B(m_str16, "mono_string_new_utf16");
+    B(m_to_string, "mono_object_to_string");
+    B(m_str_new, "mono_string_new");
+    B(m_gch_new, "mono_gchandle_new");
+    B(m_gch_target, "mono_gchandle_get_target");
 #undef B
     return 0;
 }
@@ -389,9 +397,14 @@ static uintptr_t detour(const char *name, uintptr_t t, void *dest, void **orig)
         return 0;
     uintptr_t page = t & ~(uintptr_t)0x3fff;
     size_t span = ((t + 64) - page + 0x3fff) & ~(size_t)0x3fff;
-    if (kernel_mprotect(getpid(), page, span, PROT_READ | PROT_WRITE | PROT_EXEC)) {
-        mark("%s: mprotect failed", name);
-        return 0;
+    /* seen failing once right after the injection, fine moments later */
+    for (int i = 0; kernel_mprotect(getpid(), page, span, PROT_READ | PROT_WRITE | PROT_EXEC);
+         ++i) {
+        if (i == 20) {
+            mark("%s: mprotect failed", name);
+            return 0;
+        }
+        usleep(100000);
     }
     uint8_t *code = (uint8_t *)t;
     static const uint8_t jmp6[6] = {0xFF, 0x25, 0, 0, 0, 0};
@@ -415,22 +428,59 @@ static uintptr_t detour(const char *name, uintptr_t t, void *dest, void **orig)
         mark("%s: re-pointed (was %#lx)", name, (unsigned long)old);
         return tramp;
     }
-    unsigned len = 0;
+    /* Build the trampoline: whole instructions moved as they are, except
+     *   mov r64,[rip+d]   -> mov r64,imm64; mov r64,[r64]
+     *   call rel32        -> push the original return address and jump, so the
+     *                        callee returns into (and Mono unwinds through) the
+     *                        original code; only as the last one moved
+     * Anything else that depends on its address is refused. */
+    uint8_t tb[96];
+    unsigned len = 0, tn = 0;
+    int ends = 0;
     while (len < HOOK_LEN) {
+        const uint8_t *in = code + len;
         hde64s hs;
-        unsigned l = hde64_disasm(code + len, &hs);
-        if ((hs.flags & F_ERROR) || l == 0 || (hs.flags & F_RELATIVE) ||
-            ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5)) {
-            mark("%s: prologue not relocatable at +%u: refused", name, len);
-            return 0;
+        unsigned l = hde64_disasm(in, &hs);
+        int32_t d;
+        if ((hs.flags & F_ERROR) || l == 0 || l > 15)
+            goto refuse;
+        if (in[0] == 0xE8 && l == 5 && len + l >= HOOK_LEN) {
+            memcpy(&d, in + 1, 4);
+            uint64_t ret = t + len + l, target = ret + (int64_t)d;
+            tb[tn++] = 0x49; tb[tn++] = 0xBB;               /* mov r11, ret */
+            memcpy(tb + tn, &ret, 8); tn += 8;
+            tb[tn++] = 0x41; tb[tn++] = 0x53;               /* push r11 */
+            put_jmp(tb + tn, target); tn += HOOK_LEN;
+            ends = 1;
+        } else if (l == 7 && in[0] == 0x48 && in[1] == 0x8B && (in[2] & 0xC7) == 0x05 &&
+                   ((in[2] >> 3) & 6) != 4) {               /* not rsp/rbp */
+            unsigned reg = (in[2] >> 3) & 7;
+            memcpy(&d, in + 3, 4);
+            uint64_t addr = t + len + l + (int64_t)d;
+            tb[tn++] = 0x48; tb[tn++] = 0xB8 | reg;         /* mov reg, addr */
+            memcpy(tb + tn, &addr, 8); tn += 8;
+            tb[tn++] = 0x48; tb[tn++] = 0x8B; tb[tn++] = reg << 3 | reg;
+        } else if ((hs.flags & F_RELATIVE) ||
+                   ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5)) {
+            goto refuse;
+        } else {
+            memcpy(tb + tn, in, l);
+            tn += l;
         }
         len += l;
+        continue;
+refuse:
+        mark("%s: prologue not relocatable at +%u: refused", name, len);
+        return 0;
     }
-    uint8_t *tramp = pool_alloc(len + HOOK_LEN);
+    if (!ends) {
+        put_jmp(tb + tn, t + len);
+        tn += HOOK_LEN;
+    }
+    uint8_t *tramp = pool_alloc(tn);
     if (!tramp)
         return 0;
-    memcpy(tramp, code, len);
-    put_jmp(tramp + len, t + len);
+    memcpy(tramp, tb, tn);
     *orig = tramp;
     put_jmp(code, (uintptr_t)dest);
     reg_add(t, (uintptr_t)tramp);
@@ -551,6 +601,7 @@ struct mstr { void *vt, *sync; int32_t len; uint16_t ch[]; };   /* MonoString */
     }
 static void *volatile g_menu_bridge;   /* the menu's bridge while its app list is awaited */
 static volatile time_t g_menu_at;
+static void *volatile g_open_bridge;   /* the menu's bridge while the menu is open */
 
 #define FAKE_APP                                                                        \
     "[[{\"titleId\":\"NPXS40087\",\"userId\":-1,\"appType\":\"BigApp\",\"appId\":0,"        \
@@ -603,10 +654,17 @@ __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod,
             return args;
         return splice16(args, at, sizeof idle - 1, busy);
     }
+    if (self == g_open_bridge && find16(args, "\"appStateDidChange\"") >= 0 &&
+        find16(args, "\"inactive\"") >= 0) {
+        g_open_bridge = NULL;
+        mark("menu closed");
+        return args;
+    }
     if (find16(args, "urlVshNMApplicationLinkingPS") < 0 ||
         find16(args, "pscapturemenu:main?userId") < 0)
         return args;
     g_menu_bridge = NULL;
+    g_open_bridge = self;
     int at = find16(args, from);
     if (at < 0 || !evo_takes_it()) {
         mark("menu opened: %s", at < 0 ? "in an app" : "system screen, left to the PS5");
@@ -654,6 +712,122 @@ __attribute__((used)) static struct mstr *on_reply(void *self, int id, struct ms
 THUNK(callfn, on_event, "movq %rax,-40(%rbp)\n")    /* rcx */
 THUNK(callback, on_reply, "movq %rax,-32(%rbp)\n")  /* rdx */
 
+/* CaptureMenuModule.IsManualVideoRecording(promise): every opening asks, so it
+ * is where the module object is picked up; Sony's answer stands. */
+static void (*orig_manual)(MonoObject *, MonoObject *);
+static volatile uint32_t g_module;     /* GC handle of the CaptureMenuModule */
+
+static void hook_manual(MonoObject *self, MonoObject *promise)
+{
+    if (!g_module || m_gch_target(g_module) != self)
+        g_module = m_gch_new(self, 0);
+    orig_manual(self, promise);
+}
+
+/* The menu needs the recording state repeated: it resets itself while loading,
+ * and without an app running the PS5 sends the state only once. Send it every
+ * second while the menu is open and EVO records, and once more when it ends. */
+static int replaced(void)
+{
+    char path[64];
+    int pid = 0, v = 0;
+    snprintf(path, sizeof path, STATE_PATH, getpid());
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    int n = fscanf(f, "%d %d", &pid, &v);
+    fclose(f);
+    return n == 2 && v > AGENT_VERSION;
+}
+
+static void *state_thread(void *arg)
+{
+    (void)arg;
+    m_attach(m_root());
+    void *as = m_asm_open(m_root(), "/system_ex/common_ex/lib/Newtonsoft.Json.PlayStation.dll");
+    void *jo = as ? m_class(m_asm_image(as), "Newtonsoft.Json.Linq", "JObject") : NULL;
+    void *parse = jo ? m_method(jo, "Parse", 1) : NULL, *send = NULL;
+    mark("state repeater: %s", parse ? "ready" : "no JObject.Parse");
+    int told = 0;
+    while (parse) {
+        usleep(told ? 1000000 : 300000);
+        if (!g_open_bridge || !g_module) {
+            told = 0;
+            continue;
+        }
+        if (replaced())
+            break;   /* a newer agent has the hooks: two repeaters would disagree */
+        char st[256], js[200];
+        double secs = 0;
+        int rec = !file_exists(SONY_FLAG) && rec_request("STATUS", st, sizeof st, 300) == 0 &&
+                  sscanf(st, "REC %lf", &secs) == 1;   /* not STARTING: no resolution yet */
+        if (!rec && !told)
+            continue;
+        MonoObject *exc = NULL, *mod = m_gch_target(g_module);
+        if (mod && !send)
+            send = m_method(m_obj_class(mod), "EventDispatch", 2);
+        if (!mod || !send)
+            continue;
+        /* milliseconds; with 0 the menu greys Stop Recording */
+        snprintf(js, sizeof js,
+                 "{\"activeFiles\":0,\"elapsedTime\":%d,\"recordedDuration\":%d,\"progress\":\"%s\"}",
+                 (int)(secs * 1000), (int)(secs * 1000), rec ? "recording" : "idle");
+        void *a[1] = {m_str_new(m_root(), js)};
+        MonoObject *data = m_invoke(parse, NULL, a, &exc);
+        void *e[2] = {m_str_new(m_root(), "onUpdateRecordingState"), data};
+        if (!exc && data)
+            m_invoke(send, mod, e, &exc);
+        if (exc)
+            mark("state repeater: exception");
+        else if (rec != told)
+            mark("menu told: %s", rec ? "recording" : "idle");
+        told = rec;
+    }
+    return NULL;
+}
+
+/* ReactTextShadowNode.SetTextObjectToTranslate(JObject): a label. After the
+ * menu's Start and Stop labels goes our name (one line only); the PS5's own text stays,
+ * in the system language. */
+__attribute__((used)) static MonoObject *on_label(void *self, MonoObject *obj)
+{
+    (void)self;
+    if (!g_open_bridge || !obj)
+        return obj;
+    MonoObject *exc = NULL;
+    struct mstr *t = (struct mstr *)m_to_string(obj, &exc);
+    if (exc || !t || t->len > 300)
+        return obj;
+    int stop = find16(t, "\"msgid_stop_recording\"") >= 0;
+    if ((!stop && find16(t, "\"msgid_record_video\"") < 0) || find16(t, "textValue") >= 0)
+        return obj;
+    char line[64] = "EVO Recording", orig[304], prefix[96] = "", json[900], r[256], res[16];
+    for (int i = 0; i < t->len; ++i)
+        orig[i] = (char)t->ch[i];
+    orig[t->len] = 0;
+    const char *p = strstr(orig, "\"prefix\": \"");
+    if (!p || sscanf(p, "\"prefix\": \"%95[^\"]", prefix) != 1 || !evo_takes_it())
+        return obj;
+    /* "REC <secs> <bytes> <frames> <res> <name>" */
+    if (stop && rec_request("STATUS", r, sizeof r, 300) == 0 &&
+        sscanf(r, "REC %*s %*s %*s %15s", res) == 1)
+        snprintf(line, sizeof line, "EVO Recording  \\u00b7  %s 60 fps", res);
+    snprintf(json, sizeof json,
+             "{\"prefix\":\"%s\",\"textValue\":\"%%0%%%%1%%\",\"values\":{\"0\":%s,"
+             "\"1\":{\"textValue\":\"  \\u00b7  %s\",\"prefix\":\"%s\"}}}",
+             prefix, orig, line, prefix);
+    void *parse = m_method(m_obj_class(obj), "Parse", 1);
+    void *a[1] = {m_str_new(m_root(), json)};
+    MonoObject *n = parse ? m_invoke(parse, NULL, a, &exc) : NULL;
+    if (exc || !n) {
+        mark("label: Parse failed");
+        return obj;
+    }
+    mark("label: %s", line);
+    return n;
+}
+THUNK(label, on_label, "movq %rax,-24(%rbp)\n")      /* rsi */
+
 static void write_state(int ok)
 {
     char path[64];
@@ -699,6 +873,14 @@ static void *agent_thread(void *arg)
     /* the reply hook first: an event arms it */
     uintptr_t tc = detour("InvokeCallback", cb, (void *)thunk_callback, &orig_callback);
     uintptr_t tv = tc ? detour("CallFunction", ev, (void *)thunk_callfn, &orig_callfn) : 0;
+    uintptr_t mn = method_code(dll, ns, "CaptureMenuModule", "IsManualVideoRecording", 1);
+    uintptr_t lb = method_code(rn, "ReactNative.Views.UI3.View", "ReactTextShadowNode",
+                               "SetTextObjectToTranslate", 1);
+    uintptr_t tm = detour("IsManualVideoRecording", mn, (void *)hook_manual, (void **)&orig_manual);
+    uintptr_t tl = detour("SetTextObjectToTranslate", lb, (void *)thunk_label, &orig_label);
+    if (tm && tv && pthread_create(&w, NULL, state_thread, NULL) == 0)
+        pthread_detach(w);
+    mark("module %s, labels %s", tm ? "hooked" : "NOT hooked", tl ? "hooked" : "NOT hooked");
     mark("record button on system screens: %s", tv ? "hooked" : "NOT hooked");
     mark("agent v%d ready: start %s, stop %s", AGENT_VERSION, ts ? "hooked" : "NOT hooked",
          tp ? "hooked" : "NOT hooked");
