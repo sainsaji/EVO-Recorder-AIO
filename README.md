@@ -24,21 +24,25 @@ Open the Create menu, select the sliders button and go down to **EVO Recorder AI
 <table>
   <tr>
     <td valign="top"><img src="docs/images/settings.png" width="380" alt="The settings popup with the EVO Recorder AIO section below the PS5's own settings"></td>
-    <td valign="top"><img src="docs/images/quality.png" width="400" alt="The Recording Quality choices: High, Standard and Low"></td>
+    <td valign="top"><img src="docs/images/quality.png" width="400" alt="The Recording Quality choices with their sizes per hour: Maximum, High, Standard and Low"></td>
   </tr>
 </table>
 
 | Setting | Choices |
 |---|---|
-| Recording Quality | High, Standard, Low (see below) |
+| Recording Quality | Maximum, High, Standard, Low (see below) |
 | Save Recordings To | Console (`/data/evo/recordings`) or USB drive (`evo_recordings`) |
 | Stop Automatically | Off, or after 5, 15, 30 or 60 minutes |
 
-| Output | High | Standard | Low |
-|---|---|---|---|
-| 2160p | 50 Mbps | 25 Mbps | 12.5 Mbps |
-| 1440p | 30 Mbps | 15 Mbps | 7.5 Mbps |
-| 1080p | 20 Mbps | 10 Mbps | 5 Mbps |
+Bitrate and the most an hour can take, sound included. Quiet scenes take less.
+
+| Output | Maximum | High (default) | Standard | Low |
+|---|---|---|---|---|
+| 2160p | 80 Mbps, 38 GB | 50 Mbps, 24 GB | 25 Mbps, 12 GB | 12.5 Mbps, 6 GB |
+| 1440p | 100 Mbps, 47 GB | 30 Mbps, 14 GB | 15 Mbps, 7 GB | 7.5 Mbps, 4 GB |
+| 1080p | 60 Mbps, 28 GB | 20 Mbps, 10 GB | 10 Mbps, 5 GB | 5 Mbps, 3 GB |
+
+The menu shows these sizes next to each choice, and the notification at the end of a recording tells its real size.
 
 ## Install
 
@@ -46,7 +50,7 @@ You need a PS5 on firmware **13.60**, jailbroken, with an ELF loader running (po
 
 1. Download `EVO-Recorder-AIO-<version>.elf` from the [releases page](https://github.com/sainsaji/EVO-Recorder-AIO/releases).
 2. Send it to the console with any payload sender, or from a computer on the same network: `nc -q0 <console IP> 9021 < EVO-Recorder-AIO-<version>.elf`
-3. Wait about 20 seconds, then open the Create menu. The Start button shows "EVO Recorder AIO" when you select it.
+3. Wait about 30 seconds, then open the Create menu. The Start button shows "EVO Recorder AIO" when you select it.
 
 Recordings are in `/data/evo/recordings`; copy them off with FTP, or watch them in EVO Player. They play in VLC.
 
@@ -55,7 +59,7 @@ Send it again after every restart of the console. Opening EVO Player after a res
 ## Known limits
 
 - Games can block recording in some scenes; the button stays grey there.
-- Tested at 1440p output: starting on the home screen, recording on into a game, and stopping from the menu inside the game. Starting from the menu while already in a game is not confirmed yet.
+- Tested at 1440p output: starting and stopping from the menu, on the home screen and inside a game. Maximum has not been tested in busy gameplay yet, nor at 2160p and 1080p.
 - The recorder hooks the PS5's menu process. If that process crashes it normally restarts by itself, but it can show a system error screen that needs a button press.
 
 ## Build from source

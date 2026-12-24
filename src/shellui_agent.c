@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 21   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 22   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -185,25 +185,26 @@ static void do_toggle(void)
     char r[256];
     if (rec_request("TOGGLE", r, sizeof r, 20000)) {
         mark("toggle: rec_helper not answering");
-        toast("EVO recorder is not running. Open EVO once to start it.");
+        toast("EVO Recorder AIO is not running. Send it to the console again.");
         return;
     }
     mark("toggle -> '%s'", r);
     if (strncmp(r, "STARTED", 7) == 0) {
         char name[96] = "", res[16] = "", note[16] = "";
-        sscanf(r, "STARTED %95s %15s %15s", name, res, note);
+        int gb = 0;
+        sscanf(r, "STARTED %95s %15s %d %15s", name, res, &gb, note);
         if (strcmp(note, "nousb") == 0)
-            toast("EVO Recorder AIO: started, %s.\nNo USB drive found: saving to the console.", res);
+            toast("EVO Recorder AIO: started, %s, up to %d GB an hour.\nNo USB drive found: saving to the console.",
+                  res, gb);
         else
-            toast("EVO Recorder AIO: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
-              res);
+            toast("EVO Recorder AIO: started, %s, up to %d GB an hour.\nCreate > Stop Recording to stop.", res, gb);
     } else if (strncmp(r, "STOPPED", 7) == 0) {
-        char name[96] = "";
-        int frames = 0;
+        char name[96] = "", dir[192] = "";
+        int frames = 0, mb = 0;
         double secs = 0;
-        sscanf(r, "STOPPED %95s %d %lf", name, &frames, &secs);
+        sscanf(r, "STOPPED %95s %d %lf %d %191s", name, &frames, &secs, &mb, dir);
         int s = (int)(secs + 0.5);
-        toast("EVO Recorder AIO: saved (%d:%02d).\nEVO > Browse > Recordings", s / 60, s % 60);
+        toast("EVO Recorder AIO: saved %d:%02d, %d MB.\n%s", s / 60, s % 60, mb, dir);
     } else {
         toast("EVO Recorder AIO: %s", strncmp(r, "ERR ", 4) == 0 ? r + 4 : r);
     }

@@ -117,18 +117,20 @@ static void add_choice(struct setting *s, const char *value, int selected, const
 /* Fill g_setting from rec_helper; 0 if it does not answer. */
 static int load_settings(void)
 {
-    char r[128], q[16], dir[16], v[12];
-    int stop, mbit, usb, gb, ugb;
+    char r[160], q[16], dir[16], v[12];
+    int stop, mbit, usb, gb, ugb, max;
     if (rec_request("SETTINGS", r, sizeof r, 300) ||
-        sscanf(r, "OK %15s %15s %d %d %d %d %d", q, dir, &stop, &mbit, &usb, &gb, &ugb) != 7)
+        sscanf(r, "OK %15s %15s %d %d %d %d %d %d", q, dir, &stop, &mbit, &usb, &gb, &ugb,
+               &max) != 8)
         return 0;
-    static const char *qv[] = {"high", "standard", "low"}, *qn[] = {"High", "Standard", "Low"};
+    static const char *qv[] = {"max", "high", "standard", "low"};
+    static const char *qn[] = {"Maximum", "High", "Standard", "Low"};
     struct setting *s = setting(0, "quality", "Recording Quality");
-    for (int i = 0; i < 3; ++i) {
-        int half = mbit * 2 >> i;      /* in half Mbit/s */
-        if (mbit)
-            add_choice(s, qv[i], !strcmp(q, qv[i]), "%s (%d%s Mbps)", qn[i], half / 2,
-                       half & 1 ? ".5" : "");
+    for (int i = 0; i < 4; ++i) {
+        int half = i ? mbit * 4 >> i : max * 2;      /* in half Mbit/s */
+        if (mbit)                      /* 1 Mbit/s is about 0.465 GB an hour with sound */
+            add_choice(s, qv[i], !strcmp(q, qv[i]), "%s (up to %d GB/hour)", qn[i],
+                       half * 465 / 2000 + 1);
         else
             add_choice(s, qv[i], !strcmp(q, qv[i]), "%s", qn[i]);
     }

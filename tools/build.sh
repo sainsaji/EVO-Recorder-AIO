@@ -23,6 +23,7 @@ LDR="src/elfldr/elfldr.c src/elfldr/pt.c"
   $CC $F -Ibuild/gen_t -o build/inject_trace.elf src/inject.c $LDR -lpthread ) & p2=$!
 ( $CC $F -o build/recrelay.elf src/recrelay.c
   $CC $F -o build/restart_shellui.elf src/restart_shellui.c
+  $CC $F -o build/disk_test.elf src/disk_test.c
   $CC $F -o build/open_uri.elf src/open_uri.c -lSceSystemService -lSceUserService ) & p3=$!
 wait $p1; wait $p2; wait $p3
 ls -l build/*.elf

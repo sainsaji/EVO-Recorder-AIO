@@ -193,3 +193,23 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
     frames, no gaps, audio present, decodes without errors: pass. The menu showed Stop with the
     resolution inside the game. Black for part of the game's start; not known if the game or us.
     Still open: STARTING from the menu inside a game, and actual gameplay.
+
+## Maximum quality, disk buffer, sizes (rec helper v10, agent v22)
+
+42. Unbuffered `fwrite` (`setvbuf _IONBF`) writes single bytes on this libc: a 655 KB clip took over
+    6 minutes to save after Stop. The writer thread now uses `write()`; Stop takes 0.1 s: pass.
+43. Agent sent 3 s after a ShellUI started (rec_helper started right after `restart_shellui`): that
+    ShellUI crashed and left error CE-108262-9 on the screen. rec_helper now always waits
+    SHELLUI_SETTLE_US, also at its own start. Built and running; the case itself not repeated.
+    The error screen can be closed with `pad.py cross`.
+44. Maximum, 1440p (100 Mbit/s, peak 200, QP 6-16, largest frame 2031616), `tools/clip_test.py`: accepted by the encoder.
+    Console 15.0 s and 20.0 s, USB 14.3 s: no gaps, no overruns, buffer at most 1 MB full, decodes: pass.
+    Calm pictures only: 3 Mbit/s average on the error screen, 9 on GTA VI's start screens.
+    **Not tested: busy gameplay (the game wants a real controller), 2160p, 1080p.**
+45. `src/disk_test.c`, 400 MB in 1 MB pieces: console 155 MB/s, longest write 16 ms; USB 247 MB/s, 7 ms.
+    Maximum needs 12.5 MB/s, and the buffer holds about 5 s of it.
+46. Menu shows "Maximum (up to 47 GB/hour)" and so on, fits the row; Maximum chosen in the menu and saved: pass.
+    Sizes are the bitrate plus about 3% for sound and TS headers: a ceiling, not an average.
+47. **Starting from the menu inside a game** (GTA VI, "controller disconnected" screen), at Maximum, and
+    stopping there: 13.0 s, 777 frames, decodes: pass. The settings section works in a game too.
+    Notifications: "started, 1440p, up to 47 GB an hour", "saved 0:13, 14 MB" and the folder: pass.

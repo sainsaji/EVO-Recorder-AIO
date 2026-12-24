@@ -13,20 +13,20 @@
  *   PING                    -> "EVO-REC <version>"
  *   STATUS                  -> "IDLE [last error]"
  *                              "REC <secs> <bytes> <frames> <res> <name>"
- *   START <high|standard|low> <dir> [quiet]
+ *   START <max|high|standard|low> <dir> [quiet]
  *                           -> "OK <name>" once the capture runs, or
  *                              "ERR <reason>"
  *   STOP                    -> "OK <name> <frames> <secs>" once the files are
  *                              closed, or "ERR <reason>"
  *   QUIT                    -> "OK", then exits (refused while recording)
- *   CONFIG <high|standard|low> <dir>
+ *   CONFIG <max|high|standard|low> <dir>
  *                           -> "OK": what TOGGLE starts with (EVO's settings,
  *                              kept in CONF_PATH)
- *   TOGGLE                  -> "STARTED <name> <res> [nousb]" or
- *                              "STOPPED <name> <frames> <secs>" or "ERR ..."
- *   SETTINGS                -> "OK <high|standard|low> <internal|usb> <stop min>
+ *   TOGGLE                  -> "STARTED <name> <res> <GB an hour at most> [nousb]" or
+ *                              "STOPPED <name> <frames> <secs> <MB> <dir>" or "ERR ..."
+ *   SETTINGS                -> "OK <max|high|standard|low> <internal|usb> <stop min>
  *                              <high Mbit/s or 0> <usb mounted> <console GB
- *                              free> <usb GB free>", for the menu's settings
+ *                              free> <usb GB free> <maximum Mbit/s>", for the menu's settings
  *   SET <quality|save|stop> <value>
  *                           -> "OK": change one of them (values as above)
  *   CREATEMENU <on|off>     -> "OK": whether the PS5 Create menu's "Start
@@ -77,8 +77,8 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #ifndef EVO_REC_HELPER_PORT
 #define EVO_REC_HELPER_PORT 9787
 #endif
-#define REC_VERSION         9   /* include/evo_rec.h EVO_REC_VERSION */
-#define SHELLUI_AGENT_VERSION 21 /* helpers/shellui_agent.c AGENT_VERSION */
+#define REC_VERSION         10   /* include/evo_rec.h EVO_REC_VERSION */
+#define SHELLUI_AGENT_VERSION 22 /* helpers/shellui_agent.c AGENT_VERSION */
 #define CONF_PATH           "/data/evo/rec_helper.conf"
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
 #define AGENT_SONY_FLAG     "/user/temp/evo_createmenu_sony"
@@ -113,9 +113,9 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
                                          * fails every read with 0x81950001 (BVRE notes) */
 #define AVCAP_TOO_BIG       0x81950001u
 #define FRAME_BUDGET        0x100000u   /* encoder's per-frame byte budget */
+#define MAX_FRAME_BUDGET    2031616u    /* Maximum: the encoder refuses VIDEO_BUF itself */
 #define AUDIO_BUF           0x10000u
 #define HEADER_BYTES        0x1a8u
-#define FILE_BUF            (8u << 20)
 #define FPS                 60u
 
 /* ---------- log ---------- */
@@ -254,33 +254,60 @@ static int bind_libraries(void)
 
 /* ---------- capture options ---------- */
 
-enum preset { PRESET_HIGH, PRESET_STANDARD, PRESET_LOW };
+enum preset { PRESET_HIGH, PRESET_STANDARD, PRESET_LOW, PRESET_MAX };
 
 struct quality {
     uint32_t res;
     int profile;                       /* arbitrator profile */
     uint32_t bitrate;
     uint32_t min_qp;                   /* 0 = encoder default */
+    uint32_t max_qp;                   /* the coarsest picture allowed, 51 = no limit */
+    uint32_t peak, initial;            /* rate control: short-term rate and start buffer, bits */
+    uint32_t frame_bytes;              /* largest single frame */
     uint32_t img_w, img_h, img_pitch;  /* overlay image buffer */
     uint64_t img_bytes;
     const char *label;
 };
 
-/* High: 50 / 30 / 20 Mbit/s; Standard: half; Low: a quarter. minqp 14 keeps 4K keyframes
+/* Maximum's Mbit/s for the same output mode as High's; 0 if unknown. */
+static int max_mbit(int high)
+{
+    return high == 50 ? 80 : high == 30 ? 100 : high == 20 ? 60 : 0;
+}
+
+/* Files are at most about this big: the bitrate plus sound and TS headers. */
+static int gb_per_hour(uint32_t bitrate)
+{
+    return (int)((uint64_t)bitrate * 465 / 1000000 / 1000 + 1);
+}
+
+/* Maximum: a low max_qp keeps the encoder from saving bits in busy scenes
+ * (values learned from BVRE-PS5); 4K goes without it, frames would get too big.
+ * High: 50 / 30 / 20 Mbit/s; Standard: half; Low: a quarter. minqp 14 keeps 4K keyframes
  * under the frame budget. */
 static struct quality pick_quality(uint32_t out_mode, enum preset preset)
 {
     struct quality q;
     if (out_mode & OUTMODE_2160P)
-        q = (struct quality){ RES_2160P, 10, 50000000, 14, 768, 720, 768, 0xcc000, "2160p" };
+        q = (struct quality){ RES_2160P, 10, 50000000, 14, 51, 0, 0, FRAME_BUDGET, 768, 720, 768, 0xcc000, "2160p" };
     else if (out_mode & OUTMODE_1440P)
-        q = (struct quality){ RES_1440P, 11, 30000000, 0, 512, 464, 512, 0x58000, "1440p" };
+        q = (struct quality){ RES_1440P, 11, 30000000, 0, 51, 0, 0, FRAME_BUDGET, 512, 464, 512, 0x58000, "1440p" };
     else
-        q = (struct quality){ RES_1080P, 14, 20000000, 0, 384, 320, 512, 0x3c000, "1080p" };
+        q = (struct quality){ RES_1080P, 14, 20000000, 0, 51, 0, 0, FRAME_BUDGET, 384, 320, 512, 0x3c000, "1080p" };
     if (preset == PRESET_STANDARD)
         q.bitrate /= 2;
     else if (preset == PRESET_LOW)
         q.bitrate /= 4;
+    q.peak = q.bitrate;
+    q.initial = (uint32_t)((uint64_t)q.bitrate * 1001 / ((uint64_t)FPS * 1000));   /* a frame */
+    if (preset == PRESET_MAX) {
+        q.bitrate = (uint32_t)max_mbit((int)(q.bitrate / 1000000)) * 1000000u;
+        q.peak = q.bitrate * 2;
+        q.initial = 8000000;
+        q.frame_bytes = MAX_FRAME_BUDGET;
+        q.min_qp = q.res == RES_2160P ? 14 : 6;
+        q.max_qp = q.res == RES_2160P ? 51 : 16;
+    }
     return q;
 }
 
@@ -318,15 +345,15 @@ static void video_options(uint8_t *p, const struct quality *q, uint32_t out_mode
     put64(p, 0x0b8, 0xe8);
     put64(p, 0x0c0, 0x20);
     put32(p, 0x0c8, q->bitrate);
-    put32(p, 0x0cc, q->bitrate);
-    put32(p, 0x0d0, (uint32_t)((uint64_t)q->bitrate * 1001 / ((uint64_t)FPS * 1000)));
+    put32(p, 0x0cc, q->peak);
+    put32(p, 0x0d0, q->initial);
     if (q->min_qp)
         put32(p, 0x0d4, q->min_qp);
-    put32(p, 0x0d8, 0x33);
+    put32(p, 0x0d8, q->max_qp);
     put64(p, 0x0e0, 0x20);
     put64(p, 0x100, 0x20);
     p[0x108] = 1;
-    put32(p, 0x10c, FRAME_BUDGET);
+    put32(p, 0x10c, q->frame_bytes);
     /* GOP */
     put64(p, 0x120, 0x18);
     p[0x128] = 1;
@@ -638,6 +665,110 @@ static void adts_header(uint8_t *h, size_t payload)
 #define PID_AUDIO       0x101
 #define TS_START_90K    90000
 
+/* The file is written by its own thread from a ring in memory, so a slow
+ * moment of the disk does not hold up the capture. One reader, one writer. */
+#define RING_WAIT_MS 10000      /* a disk that takes nothing for this long is broken */
+#define RING_CHUNK   (1u << 20)
+
+static struct {
+    uint8_t *buf;
+    size_t size;
+    _Atomic uint64_t head, tail;        /* bytes put in, bytes written */
+    _Atomic int quit, err;
+    uint64_t peak;                      /* fullest it was */
+    int stalls;                         /* times the capture had to wait */
+    int overruns;                       /* times the encoder lost data waiting for us */
+    int fd;
+    pthread_t th;
+} g_ring;
+
+static void *ring_writer(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int quit = g_ring.quit;         /* before head: nothing comes after quit */
+        uint64_t tail = g_ring.tail, n = g_ring.head - tail;
+        if (!n && quit)
+            return NULL;
+        if (n < RING_CHUNK && !quit) {
+            usleep(5000);
+            continue;
+        }
+        size_t at = tail % g_ring.size, k = g_ring.size - at;
+        if (k > n)
+            k = n;
+        if (k > RING_CHUNK)
+            k = RING_CHUNK;
+        /* not fwrite: without a buffer this libc writes single bytes */
+        ssize_t w = write(g_ring.fd, g_ring.buf + at, k);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR)
+                continue;
+            LOG("write failed: %zd, errno %d", w, errno);
+            g_ring.err = 1;
+            return NULL;
+        }
+        g_ring.tail = tail + (size_t)w;
+    }
+}
+
+static int ring_open(FILE *f)
+{
+    static const size_t mb[] = {64, 32, 16, 8};
+    g_ring.buf = NULL;
+    for (int i = 0; i < 4 && !g_ring.buf; ++i)
+        g_ring.buf = malloc(g_ring.size = mb[i] << 20);
+    if (!g_ring.buf)
+        return -1;
+    g_ring.head = g_ring.tail = 0;
+    g_ring.quit = g_ring.err = g_ring.stalls = g_ring.overruns = 0;
+    g_ring.peak = 0;
+    g_ring.fd = fileno(f);
+    if (pthread_create(&g_ring.th, NULL, ring_writer, NULL) != 0) {
+        free(g_ring.buf);
+        g_ring.buf = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static int ring_put(const uint8_t *p, size_t n)
+{
+    uint64_t head = g_ring.head;
+    if (g_ring.err)
+        return -1;
+    if (head + n - g_ring.tail > g_ring.size) {
+        ++g_ring.stalls;
+        for (int ms = 0; head + n - g_ring.tail > g_ring.size; ++ms) {
+            if (g_ring.err || ms >= RING_WAIT_MS)
+                return -1;
+            usleep(1000);
+        }
+    }
+    size_t at = head % g_ring.size, k = g_ring.size - at;
+    if (k > n)
+        k = n;
+    memcpy(g_ring.buf + at, p, k);
+    memcpy(g_ring.buf, p + k, n - k);
+    g_ring.head = head + n;
+    if (head + n - g_ring.tail > g_ring.peak)
+        g_ring.peak = head + n - g_ring.tail;
+    return 0;
+}
+
+/* Write what is left. Returns 0 if everything reached the file. */
+static int ring_close(void)
+{
+    g_ring.quit = 1;
+    pthread_join(g_ring.th, NULL);
+    LOG("disk buffer: %u MB, fullest %u MB, capture waited %d times, %d overruns",
+        (unsigned)(g_ring.size >> 20), (unsigned)(g_ring.peak >> 20), g_ring.stalls,
+        g_ring.overruns);
+    free(g_ring.buf);
+    g_ring.buf = NULL;
+    return g_ring.err ? -1 : 0;
+}
+
 struct ts {
     FILE *f;
     uint8_t cc_pat, cc_pmt, cc_video, cc_audio;
@@ -660,7 +791,7 @@ static uint32_t crc32_mpeg(const uint8_t *p, size_t n)
 
 static void ts_put(struct ts *t, const uint8_t *pkt)
 {
-    if (fwrite(pkt, 1, TS_PKT, t->f) != TS_PKT)
+    if (ring_put(pkt, TS_PKT) != 0)
         t->err = 1;
 }
 
@@ -834,6 +965,7 @@ static char g_error[128];           /* last failure, cleared by START */
 static char g_name[64];
 static char g_dir[192];
 static enum preset g_preset;
+static int g_last_mb, g_gb_hour;    /* of the last / current recording */
 static volatile int g_quiet;    /* a test picture: STATUS says QUIET, not REC */
 static const char *g_res_label = "";
 static uint64_t g_began_us;
@@ -876,8 +1008,6 @@ static FILE *open_out(const char *dir, const char *name, const char *ext, int bi
     char path[320];
     snprintf(path, sizeof path, "%s/%s.%s", dir, name, ext);
     FILE *f = fopen(path, binary ? "wb" : "w");
-    if (f && binary)
-        setvbuf(f, NULL, _IOFBF, FILE_BUF);
     return f;
 }
 
@@ -919,7 +1049,9 @@ static const char *read_loop(int64_t vh, int64_t ah, const uint8_t *ps, size_t p
             uint64_t meta[2] = { 16, 0 };
             int n = g_av.read_audio(ah, abuf, AUDIO_BUF, meta, 1);
             if (n <= 0) {
-                if (n < 0 && (uint32_t)n != AVCAP_NO_DATA && (uint32_t)n != AVCAP_OVERRUN)
+                if ((uint32_t)n == AVCAP_OVERRUN)
+                    ++g_ring.overruns;
+                else if (n < 0 && (uint32_t)n != AVCAP_NO_DATA)
                     LOG("audio read %#x", (unsigned)n);
                 break;
             }
@@ -950,7 +1082,9 @@ static const char *read_loop(int64_t vh, int64_t ah, const uint8_t *ps, size_t p
             g_frames = frames;
             g_bytes = bytes;
             pthread_mutex_unlock(&g_mx);
-        } else if (n < 0 && (uint32_t)n != AVCAP_NO_DATA && (uint32_t)n != AVCAP_OVERRUN) {
+        } else if ((uint32_t)n == AVCAP_OVERRUN) {
+            ++g_ring.overruns;
+        } else if (n < 0 && (uint32_t)n != AVCAP_NO_DATA) {
             /* 0x81950003/8/9/d: the output mode changed or the encoder gave
              * up; this version ends the recording there. */
             LOG("video read %#x after %d frames, ending; meta %llx %llx %llx %llx %llx %llx",
@@ -1052,6 +1186,7 @@ static void session(void)
     int rc = g_av.out_mode(&mode);
     struct quality q = pick_quality(mode, g_preset);
     LOG("output mode %#x rc=%#x -> %s %u bit/s", mode, (unsigned)rc, q.label, q.bitrate);
+    g_gb_hour = gb_per_hour(q.bitrate);
     if (rc < 0) {
         set_error("output mode %#x", (unsigned)rc);
         goto term;
@@ -1115,6 +1250,13 @@ static void session(void)
     o.f = open_out(g_dir, g_name, "ts", 1);
     if (!o.f) {
         set_error("cannot write to %s (errno %d)", g_dir, errno);
+    } else if (ring_open(o.f) != 0) {
+        set_error("no memory for recording");
+        fclose(o.f);
+        o.f = NULL;
+        char path[320];
+        snprintf(path, sizeof path, "%s/%s.ts", g_dir, g_name);
+        unlink(path);           /* just made, empty */
     } else {
         pthread_mutex_lock(&g_mx);
         g_res_label = q.label;
@@ -1128,7 +1270,8 @@ static void session(void)
         const char *end = read_loop(vh, ah, ps, ps_len, &o, &packets);
         double secs = (double)(now_us() - g_began_us) / 1e6;
         set_state(ST_STOPPING);
-        int bad = o.err | ferror(o.f);
+        int bad = ring_close() != 0;
+        bad |= o.err | ferror(o.f);
         bad |= fclose(o.f) != 0;
         o.f = NULL;
         if (bad && strcmp(end, "stop") == 0)
@@ -1138,13 +1281,14 @@ static void session(void)
         uint64_t bytes = g_bytes;
         g_last_frames = frames;
         g_last_secs = secs;
+        g_last_mb = (int)(bytes / 1000000);
         pthread_mutex_unlock(&g_mx);
         write_info(g_dir, g_name, &q, frames, packets, bytes, secs, end);
         LOG("ended (%s): %d frames, %d audio packets, %llu bytes, %.1f s",
             end, frames, packets, (unsigned long long)bytes, secs);
         if (strcmp(end, AUTO_STOP) == 0)
-            notify("EVO Recorder AIO: time limit reached, saved (%d:%02d).\nEVO > Browse > Recordings",
-                   (int)(secs + 0.5) / 60, (int)(secs + 0.5) % 60);
+            notify("EVO Recorder AIO: time limit reached, saved %d:%02d, %d MB.\n%s",
+                   (int)(secs + 0.5) / 60, (int)(secs + 0.5) % 60, g_last_mb, g_dir);
         else if (strcmp(end, "stop") != 0)
             set_error("recording ended: %s", end);
         if (frames == 0) {
@@ -1200,7 +1344,7 @@ static void do_start(const char *args, char *reply, size_t cap)
 {
     char preset[16], dir[192], opt[8] = "";
     if (sscanf(args, "%15s %191s %7s", preset, dir, opt) < 2 || dir[0] != '/') {
-        snprintf(reply, cap, "ERR usage: START <high|standard|low> <dir>");
+        snprintf(reply, cap, "ERR usage: START <max|high|standard|low> <dir>");
         return;
     }
     /* check and claim under one lock, so two STARTs cannot both pass */
@@ -1234,6 +1378,7 @@ static void do_start(const char *args, char *reply, size_t cap)
     snprintf(g_dir, sizeof g_dir, "%s", dir);
     g_preset = strcmp(preset, "standard") == 0 ? PRESET_STANDARD
              : strcmp(preset, "low") == 0      ? PRESET_LOW
+             : strcmp(preset, "max") == 0      ? PRESET_MAX
                                                : PRESET_HIGH;
     g_quiet = strcmp(opt, "quiet") == 0;
     g_stop_after_us = 0;    /* do_toggle sets it: only the Create menu's recordings */
@@ -1408,7 +1553,7 @@ static void do_config(const char *args, char *reply, size_t cap)
 {
     char preset[16], dir[192];
     if (sscanf(args, "%15s %191s", preset, dir) != 2 || dir[0] != '/') {
-        snprintf(reply, cap, "ERR usage: CONFIG <high|standard|low> <dir>");
+        snprintf(reply, cap, "ERR usage: CONFIG <max|high|standard|low> <dir>");
         return;
     }
     pthread_mutex_lock(&g_mx);
@@ -1424,9 +1569,9 @@ static void do_settings(char *reply, size_t cap)
     char usb[64];
     int have = usb_dir(usb, sizeof usb);
     pthread_mutex_lock(&g_mx);
-    snprintf(reply, cap, "OK %s %s %d %d %d %d %d", g_cfg_preset,
+    snprintf(reply, cap, "OK %s %s %d %d %d %d %d %d", g_cfg_preset,
              strncmp(g_cfg_dir, "/mnt/usb", 8) == 0 ? "usb" : "internal", g_cfg_stop, g_high_mbit,
-             have, free_gb("/data"), have ? free_gb(usb_mount(usb)) : 0);
+             have, free_gb("/data"), have ? free_gb(usb_mount(usb)) : 0, max_mbit(g_high_mbit));
     pthread_mutex_unlock(&g_mx);
 }
 
@@ -1441,7 +1586,8 @@ static void do_set(const char *args, char *reply, size_t cap)
     char dir[64];
     pthread_mutex_lock(&g_mx);
     if (strcmp(key, "quality") == 0) {
-        ok = strcmp(val, "high") == 0 || strcmp(val, "standard") == 0 || strcmp(val, "low") == 0;
+        ok = strcmp(val, "high") == 0 || strcmp(val, "standard") == 0 || strcmp(val, "low") == 0 ||
+             strcmp(val, "max") == 0;
         if (ok)
             snprintf(g_cfg_preset, sizeof g_cfg_preset, "%s", val);
     } else if (strcmp(key, "save") == 0 && strcmp(val, "internal") == 0) {
@@ -1499,7 +1645,7 @@ static void do_toggle(char *reply, size_t cap)
     if (recording) {
         do_stop(r, sizeof r);
         if (strncmp(r, "OK ", 3) == 0)
-            snprintf(reply, cap, "STOPPED %s", r + 3);
+            snprintf(reply, cap, "STOPPED %s %d %s", r + 3, g_last_mb, g_dir);
         else
             snprintf(reply, cap, "%s", r);
     } else {
@@ -1507,7 +1653,7 @@ static void do_toggle(char *reply, size_t cap)
         if (strncmp(r, "OK ", 3) == 0) {
             pthread_mutex_lock(&g_mx);
             g_stop_after_us = (uint64_t)g_cfg_stop * 60 * 1000000;
-            snprintf(reply, cap, "STARTED %s %s%s", r + 3, g_res_label, fallback ? " nousb" : "");
+            snprintf(reply, cap, "STARTED %s %s %d%s", r + 3, g_res_label, g_gb_hour, fallback ? " nousb" : "");
             pthread_mutex_unlock(&g_mx);
         } else {
             snprintf(reply, cap, "%s", r);
@@ -1601,18 +1747,19 @@ static int inject_agent(pid_t pid)
 struct shellui_proc {
     pid_t pid;
     uint64_t seen_at;
-    int fresh;   /* appeared while we watched: let it load its assemblies */
     int tries;
     int done;
 };
 
 /* Every 3 s while CREATEMENU is on: each ShellUI process without a current
- * agent gets one (a fresh one after SHELLUI_SETTLE_US); two tries each. */
+ * agent gets one SHELLUI_SETTLE_US after we first see it, so it can load its
+ * assemblies: also at our own start, which can be right after ShellUI's (an
+ * agent sent 3 s after one started crashed it). Two tries each. */
 static void *shellui_watch(void *arg)
 {
     (void)arg;
     struct shellui_proc procs[MAX_SHELLUI];
-    int nprocs = 0, first = 1;
+    int nprocs = 0;
     memset(procs, 0, sizeof procs);
     for (;;) {
         sleep(3);
@@ -1635,7 +1782,7 @@ static void *shellui_watch(void *arg)
                 char d[64];
                 describe(now[i], d, sizeof d);
                 LOG("shellui %d appeared (%s)", now[i], d);
-                struct shellui_proc s = {now[i], now_us(), !first, 0, 0};
+                struct shellui_proc s = {now[i], now_us(), 0, 0};
                 next[nn++] = s;
             }
         }
@@ -1648,7 +1795,6 @@ static void *shellui_watch(void *arg)
         }
         memcpy(procs, next, sizeof next);
         nprocs = nn;
-        first = 0;
 
         for (int i = 0; i < nprocs; ++i) {
             struct shellui_proc *s = &procs[i];
@@ -1660,7 +1806,7 @@ static void *shellui_watch(void *arg)
                 s->done = 1;
                 continue;
             }
-            if (s->fresh && now_us() - s->seen_at < SHELLUI_SETTLE_US)
+            if (now_us() - s->seen_at < SHELLUI_SETTLE_US)
                 continue;
             if (s->tries >= 2) {
                 s->done = 1;
