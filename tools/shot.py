@@ -5,7 +5,7 @@ IP = "192.168.0.12"
 def cmd(c):
     s = socket.create_connection((IP, 9788), 5); s.settimeout(25); s.sendall((c + "\n").encode())
     r = s.recv(2000).decode().strip(); s.close(); return r
-r = cmd("START high /data/evo/recordings"); print(r)
+r = cmd("START high /data/evo/recordings" + (" quiet" if "quiet" in sys.argv[2:] else "")); print(r)
 if not r.startswith("OK rec_"): sys.exit("not started")
 name = r.split()[1] + ".ts"
 if "open" in sys.argv[2:]:

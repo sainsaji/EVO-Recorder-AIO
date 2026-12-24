@@ -21,8 +21,6 @@
 #define SET_ROWS 4                     /* heading + three dropdowns */
 #define SET_BTN  "options-menu-options-settings_preference-button"
 #define SET_BUF  (128 * 1024)
-#define SET_EVENTS "topChange topSelect topSelectionChange topPress"   /* TODO: seen name */
-#define SET_EVENT_KEY "\"position\": "
 
 static struct {
     int button;                        /* the sliders button's tag */
@@ -508,10 +506,8 @@ static struct mstr *on_view_event(struct mstr *args)
         if (ascii16(args, t, sizeof t) < 0)
             return args;
         for (int i = 0; i < SET_ROWS - 1; ++i)
-            if (tag == dropdown_tag(i) && strstr(SET_EVENTS, name)) {
-                mark("settings: event %s", t);
-                choose(i, num_after(t, SET_EVENT_KEY));
-            }
+            if (tag == dropdown_tag(i) && strcmp(name, "topOnChange") == 0)
+                choose(i, num_after(t, "\"value\": "));
         return args;   /* JS does not know the view and drops it */
     }
     if (tag != g_set.list && tag != g_set.popup)

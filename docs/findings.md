@@ -172,3 +172,18 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
 34. One more ShellUI restart (pid 335 to 342), no tracer: the error screen was gone, home screen
     back, v19 ready about 20 s later. While the error screen was up, Chiaki could not connect, though
     discovery said 200 and port 9295 was open. Chiaki after the restart: not checked yet.
+
+## Pressing buttons without a controller, and the settings on screen
+
+35. PUI (the menus' UI library) reads the pad with `Sce.PlayStation.Core.Input.GamePad.GetData(index)`, index 0. Agent v20 hooks it
+    and adds our buttons to the real pad's (`src/menu_pad.c`, `tools/pad.py right right cross`).
+    Two Rights moved the home screen cursor two places: pass. Menus only, not games.
+36. `START ... quiet`: STATUS says QUIET, so a test picture no longer turns the menu to Stop: pass.
+37. The section shows below Sony's rows, focus walks from Sony's rows into ours and back: pass.
+38. The dropdown's event is `topOnChange {"value": index}` (guess in v19 was wrong, fixed in v21).
+    Quality, Save To and Stop Automatically changed in the menu, shown, and saved by rec_helper: pass.
+39. The Start button's label when selected: "Start New Recording · EVO Recorder AIO": pass.
+40. Started with the menu's button at Low, to USB, 1 minute limit: ended by itself at 60.0 s, 3596
+    frames, 1440p59.94 + AAC, decodes without errors: pass.
+    Not tested: the drive missing (falls back to the console), the time-limit notification on screen,
+    the settings section while in a game, `pad.py` together with a real pad or Chiaki.

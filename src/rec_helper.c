@@ -13,7 +13,7 @@
  *   PING                    -> "EVO-REC <version>"
  *   STATUS                  -> "IDLE [last error]"
  *                              "REC <secs> <bytes> <frames> <res> <name>"
- *   START <high|standard|low> <dir>
+ *   START <high|standard|low> <dir> [quiet]
  *                           -> "OK <name>" once the capture runs, or
  *                              "ERR <reason>"
  *   STOP                    -> "OK <name> <frames> <secs>" once the files are
@@ -78,7 +78,7 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #define EVO_REC_HELPER_PORT 9787
 #endif
 #define REC_VERSION         9   /* include/evo_rec.h EVO_REC_VERSION */
-#define SHELLUI_AGENT_VERSION 19 /* helpers/shellui_agent.c AGENT_VERSION */
+#define SHELLUI_AGENT_VERSION 21 /* helpers/shellui_agent.c AGENT_VERSION */
 #define CONF_PATH           "/data/evo/rec_helper.conf"
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
 #define AGENT_SONY_FLAG     "/user/temp/evo_createmenu_sony"
@@ -834,6 +834,7 @@ static char g_error[128];           /* last failure, cleared by START */
 static char g_name[64];
 static char g_dir[192];
 static enum preset g_preset;
+static volatile int g_quiet;    /* a test picture: STATUS says QUIET, not REC */
 static const char *g_res_label = "";
 static uint64_t g_began_us;
 static int g_frames;
@@ -1197,8 +1198,8 @@ static int mkdirs(const char *path)
 
 static void do_start(const char *args, char *reply, size_t cap)
 {
-    char preset[16], dir[192];
-    if (sscanf(args, "%15s %191s", preset, dir) != 2 || dir[0] != '/') {
+    char preset[16], dir[192], opt[8] = "";
+    if (sscanf(args, "%15s %191s %7s", preset, dir, opt) < 2 || dir[0] != '/') {
         snprintf(reply, cap, "ERR usage: START <high|standard|low> <dir>");
         return;
     }
@@ -1234,6 +1235,7 @@ static void do_start(const char *args, char *reply, size_t cap)
     g_preset = strcmp(preset, "standard") == 0 ? PRESET_STANDARD
              : strcmp(preset, "low") == 0      ? PRESET_LOW
                                                : PRESET_HIGH;
+    g_quiet = strcmp(opt, "quiet") == 0;
     g_stop_after_us = 0;    /* do_toggle sets it: only the Create menu's recordings */
     pthread_mutex_unlock(&g_mx);
 
@@ -1308,10 +1310,11 @@ static void do_status(char *reply, size_t cap)
 {
     pthread_mutex_lock(&g_mx);
     if (g_state == ST_RECORDING || g_state == ST_STOPPING)
-        snprintf(reply, cap, "REC %.1f %llu %d %s %s", (double)(now_us() - g_began_us) / 1e6,
+        snprintf(reply, cap, "%s %.1f %llu %d %s %s", g_quiet ? "QUIET" : "REC",
+                 (double)(now_us() - g_began_us) / 1e6,
                  (unsigned long long)g_bytes, g_frames, g_res_label, g_name);
     else if (g_state == ST_STARTING)
-        snprintf(reply, cap, "STARTING");
+        snprintf(reply, cap, g_quiet ? "QUIET" : "STARTING");
     else
         snprintf(reply, cap, "IDLE%s%s", g_error[0] ? " " : "", g_error);
     pthread_mutex_unlock(&g_mx);

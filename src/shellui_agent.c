@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 19   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 21   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -558,8 +558,11 @@ static uint8_t *bool_field(MonoObject *obj, const char *name)
 static int evo_recording(void)
 {
     char r[256];
-    return rec_request("STATUS", r, sizeof r, 300) == 0 &&
-           (strncmp(r, "REC", 3) == 0 || strncmp(r, "STARTING", 8) == 0);
+    if (rec_request("STATUS", r, sizeof r, 300))
+        return 0;
+    if (strncmp(r, "QUIET", 5) == 0)
+        return 2;    /* a test picture: the menu must not show it */
+    return strncmp(r, "REC", 3) == 0 || strncmp(r, "STARTING", 8) == 0;
 }
 
 static void hook_excl(MonoObject *self, MonoObject *state)
@@ -663,7 +666,7 @@ __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod,
      * Told "recording", it shows its own Stop Recording. */
     if (find16(args, "\"onUpdateRecordingState\"") >= 0) {
         int at = find16(args, idle);
-        if (at < 0 || file_exists(SONY_FLAG) || !evo_recording())
+        if (at < 0 || file_exists(SONY_FLAG) || evo_recording() != 1)
             return args;
         return splice16(args, at, sizeof idle - 1, busy);
     }
@@ -754,6 +757,8 @@ static int replaced(void)
     fclose(f);
     return n == 2 && v > AGENT_VERSION;
 }
+
+#include "menu_pad.c"
 
 static void *state_thread(void *arg)
 {
@@ -899,6 +904,11 @@ static void *agent_thread(void *arg)
     uintptr_t tu = tv && tm && settings_init()
                        ? detour("Invoke", uc, (void *)thunk_uicall, &orig_uicall) : 0;
     mark("settings section: %s", tu ? "hooked" : "NOT hooked");
+    uintptr_t gd = method_code("Sce.PlayStation.Core.dll", "Sce.PlayStation.Core.Input", "GamePad",
+                               "GetData", 1);
+    uintptr_t tg = detour("GamePad.GetData", gd, (void *)hook_getdata, (void **)&orig_getdata);
+    if (tg && pthread_create(&w, NULL, pad_thread, NULL) == 0)
+        pthread_detach(w);
     mark("module %s, labels %s", tm ? "hooked" : "NOT hooked", tl ? "hooked" : "NOT hooked");
     mark("record button on system screens: %s", tv ? "hooked" : "NOT hooked");
     mark("agent v%d ready: start %s, stop %s", AGENT_VERSION, ts ? "hooked" : "NOT hooked",
