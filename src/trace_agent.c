@@ -30,8 +30,6 @@ static pthread_mutex_t g_tmu = PTHREAD_MUTEX_INITIALIZER;
 static MonoObject *(*m_to_string)(MonoObject *, MonoObject **);
 static void *g_getmod, *g_getmeth;
 
-struct mstr { void *vt, *sync; int32_t len; uint16_t ch[]; };
-
 static size_t put_mstr(char *out, size_t cap, const struct mstr *s)
 {
     size_t n = 0;
@@ -230,27 +228,10 @@ __attribute__((used)) static struct mstr *on_callback(MonoObject *self, int id, 
     return args;
 }
 
-/* Log, then jump to the original with every argument register intact: the
- * original returns (or throws) straight to its caller. keep: store the
- * logger's result in the saved copy of one argument, or nothing. */
-#define THUNK(name, logger, keep)                                                      \
-    __attribute__((used)) static void *orig_##name;                               \
-    __attribute__((naked)) static void thunk_##name(void)                         \
-    {                                                                             \
-        __asm__("pushq %rbp\n movq %rsp,%rbp\n"                                   \
-                "pushq %rax\n pushq %rdi\n pushq %rsi\n pushq %rdx\n"             \
-                "pushq %rcx\n pushq %r8\n pushq %r9\n pushq %r10\n pushq %r11\n"  \
-                "pushq %rbx\n"                                                    \
-                "andq $-16,%rsp\n callq " #logger "\n" keep                       \
-                "leaq -80(%rbp),%rsp\n"                                           \
-                "popq %rbx\n popq %r11\n popq %r10\n popq %r9\n popq %r8\n"       \
-                "popq %rcx\n popq %rdx\n popq %rsi\n popq %rdi\n popq %rax\n"     \
-                "popq %rbp\n jmpq *orig_" #name "(%rip)\n");                      \
-    }
 THUNK(invoke, on_invoke, "")
 THUNK(sync, on_sync, "")
-THUNK(callfn, on_callfn, "movq %rax,-40(%rbp)\n")     /* rcx */
-THUNK(callback, on_callback, "movq %rax,-32(%rbp)\n") /* rdx */
+THUNK(tcallfn, on_callfn, "movq %rax,-40(%rbp)\n")     /* rcx */
+THUNK(tcallback, on_callback, "movq %rax,-32(%rbp)\n") /* rdx */
 
 static void *trace_thread(void *arg)
 {
@@ -283,8 +264,8 @@ static void *trace_thread(void *arg)
     uintptr_t f4 = method_code(dll, ns, "ReactBridge", "InvokeCallback", 2);
     detour("Invoke", f1, (void *)thunk_invoke, &orig_invoke);
     detour("CallSerializableNativeHook", f2, (void *)thunk_sync, &orig_sync);
-    detour("CallFunction", f3, (void *)thunk_callfn, &orig_callfn);
-    detour("InvokeCallback", f4, (void *)thunk_callback, &orig_callback);
+    detour("CallFunction", f3, (void *)thunk_tcallfn, &orig_tcallfn);
+    detour("InvokeCallback", f4, (void *)thunk_tcallback, &orig_tcallback);
     mark("trace ready");
 
     static char out[BUF_SZ];

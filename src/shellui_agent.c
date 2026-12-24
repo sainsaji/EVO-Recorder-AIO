@@ -44,6 +44,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <ps5/kernel.h>
@@ -52,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 7   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 8   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -242,6 +243,8 @@ static void *(*m_invoke)(void *, void *, void **, MonoObject **);
 static const char *(*m_class_name)(void *);
 static void *(*m_field)(void *, const char *);
 static uint32_t (*m_field_offset)(void *);
+struct mstr;
+static struct mstr *(*m_str16)(void *, const uint16_t *, int32_t);
 
 static int bind_mono(void)
 {
@@ -267,6 +270,7 @@ static int bind_mono(void)
     B(m_class_name, "mono_class_get_name");
     B(m_field, "mono_class_get_field_from_name");
     B(m_field_offset, "mono_field_get_offset");
+    B(m_str16, "mono_string_new_utf16");
 #undef B
     return 0;
 }
@@ -514,6 +518,119 @@ static void hook_prohib(MonoObject *self, MonoObject *state)
     orig_prohib(self, state);
 }
 
+/* ---------- the record button on system screens ----------
+ *
+ * The menu's JS greys Start Recording unless its deeplink says "request":"game"
+ * and ShellUI's GetRunningAppList has a focused app; on the home screen it gets
+ * "system" and no focused app (docs/findings.md). While EVO takes the button,
+ * both are rewritten on their way into the menu's JS, for that one opening. */
+
+struct mstr { void *vt, *sync; int32_t len; uint16_t ch[]; };   /* MonoString */
+
+/* Call logger, then jump to the original with every argument register intact: the
+ * original returns (or throws) straight to its caller. keep: store the
+ * logger's result in the saved copy of one argument, or nothing. */
+#define THUNK(name, logger, keep)                                                      \
+    __attribute__((used)) static void *orig_##name;                               \
+    __attribute__((naked)) static void thunk_##name(void)                         \
+    {                                                                             \
+        __asm__("pushq %rbp\n movq %rsp,%rbp\n"                                   \
+                "pushq %rax\n pushq %rdi\n pushq %rsi\n pushq %rdx\n"             \
+                "pushq %rcx\n pushq %r8\n pushq %r9\n pushq %r10\n pushq %r11\n"  \
+                "pushq %rbx\n"                                                    \
+                "andq $-16,%rsp\n callq " #logger "\n" keep                       \
+                "leaq -80(%rbp),%rsp\n"                                           \
+                "popq %rbx\n popq %r11\n popq %r10\n popq %r9\n popq %r8\n"       \
+                "popq %rcx\n popq %rdx\n popq %rsi\n popq %rdi\n popq %rax\n"     \
+                "popq %rbp\n jmpq *orig_" #name "(%rip)\n");                      \
+    }
+static void *volatile g_menu_bridge;   /* the menu's bridge while its app list is awaited */
+static volatile time_t g_menu_at;
+
+#define FAKE_APP                                                                        \
+    "[[{\"titleId\":\"NPXS40087\",\"userId\":-1,\"appType\":\"BigApp\",\"appId\":0,"        \
+    "\"appCategoryType\":0,\"suspended\":false,\"appAttr\":{\"launchByDebugger\":false,"  \
+    "\"launchByWorkspace\":false},\"isFocused\":true,\"isLowEnergyMode\":false}]]"
+
+/* Index of ASCII pat in s, or -1. */
+static int find16(const struct mstr *s, const char *pat)
+{
+    int n = (int)strlen(pat);
+    for (int i = 0; i + n <= s->len; ++i) {
+        int k = 0;
+        while (k < n && s->ch[i + k] == (uint8_t)pat[k])
+            ++k;
+        if (k == n)
+            return i;
+    }
+    return -1;
+}
+
+/* ReactBridge.CallFunction(module, method, args): events into any RN app. */
+__attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod, struct mstr *meth,
+                                                   struct mstr *args)
+{
+    static const char from[] = "\\\"request\\\":\\\"system\\\"", to[] = "\\\"request\\\":\\\"game\\\"";
+    uint16_t buf[2048];
+    (void)mod;
+    if (!args || !meth || meth->len != 4 || meth->ch[0] != 'e' || args->len > 2000 ||
+        find16(args, "urlVshNMApplicationLinkingPS") < 0 ||
+        find16(args, "pscapturemenu:main?userId") < 0)
+        return args;
+    g_menu_bridge = NULL;
+    int at = find16(args, from);
+    if (at < 0 || !evo_takes_it()) {
+        mark("menu opened: %s", at < 0 ? "in an app" : "system screen, left to the PS5");
+        return args;
+    }
+    int n = at, lf = sizeof from - 1, lt = sizeof to - 1;
+    memcpy(buf, args->ch, at * 2);
+    for (int i = 0; i < lt; ++i)
+        buf[n++] = to[i];
+    memcpy(buf + n, args->ch + at + lf, (args->len - at - lf) * 2);
+    n += args->len - at - lf;
+    struct mstr *r = m_str16(m_root(), buf, n);
+    if (!r)
+        return args;
+    g_menu_at = time(NULL);
+    g_menu_bridge = self;
+    mark("menu opened: system screen, record button on");
+    return r;
+}
+
+/* ReactBridge.InvokeCallback(id, args): the first app list after that event. */
+__attribute__((used)) static struct mstr *on_reply(void *self, int id, struct mstr *args)
+{
+    (void)id;
+    if (!g_menu_bridge || self != g_menu_bridge || !args)
+        return args;
+    if (time(NULL) - g_menu_at > 5) {
+        g_menu_bridge = NULL;
+        return args;
+    }
+    char c[5] = "";
+    int n = 0;
+    for (int i = 0; i < args->len && n < 5; ++i)
+        if (args->ch[i] > ' ') {
+            if (n < 4)
+                c[n] = (char)args->ch[i];
+            ++n;
+        }
+    int empty = n == 4 && memcmp(c, "[[]]", 4) == 0;
+    if (!empty && (find16(args, "\"isFocused\"") < 0 || find16(args, "\"appCategoryType\"") < 0))
+        return args;
+    g_menu_bridge = NULL;
+    uint16_t buf[sizeof FAKE_APP];
+    for (unsigned i = 0; i < sizeof FAKE_APP - 1; ++i)
+        buf[i] = FAKE_APP[i];
+    struct mstr *r = m_str16(m_root(), buf, sizeof FAKE_APP - 1);
+    mark("menu app list (%s) -> home screen entry", empty ? "empty" : "apps in the background");
+    return r ? r : args;
+}
+
+THUNK(callfn, on_event, "movq %rax,-40(%rbp)\n")    /* rcx */
+THUNK(callback, on_reply, "movq %rax,-32(%rbp)\n")  /* rdx */
+
 static void write_state(int ok)
 {
     char path[64];
@@ -553,6 +670,13 @@ static void *agent_thread(void *arg)
                           (void **)&orig_prohib);
     mark("state hooks: exclusion %s, prohibition %s", te ? "hooked" : "NOT hooked",
          tq ? "hooked" : "NOT hooked");
+    const char *rn = "ReactNative.PUI.dll", *br = "ReactNative.Bridge";
+    uintptr_t ev = method_code(rn, br, "ReactBridge", "CallFunction", 3);
+    uintptr_t cb = method_code(rn, br, "ReactBridge", "InvokeCallback", 2);
+    /* the reply hook first: an event arms it */
+    uintptr_t tc = detour("InvokeCallback", cb, (void *)thunk_callback, &orig_callback);
+    uintptr_t tv = tc ? detour("CallFunction", ev, (void *)thunk_callfn, &orig_callfn) : 0;
+    mark("record button on system screens: %s", tv ? "hooked" : "NOT hooked");
     mark("agent v%d ready: start %s, stop %s", AGENT_VERSION, ts ? "hooked" : "NOT hooked",
          tp ? "hooked" : "NOT hooked");
     write_state(ts && tp);
