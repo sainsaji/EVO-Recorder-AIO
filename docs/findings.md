@@ -169,3 +169,6 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
     restart in half an hour. Likely the stacked injections, not proven. The error screen
     needs a pad press; `navigateToHome` does not close it.
     From now on: fewer forced restarts, and check for "ready" after each injection.
+34. One more ShellUI restart (pid 335 to 342), no tracer: the error screen was gone, home screen
+    back, v19 ready about 20 s later. While the error screen was up, Chiaki could not connect, though
+    discovery said 200 and port 9295 was open. Chiaki after the restart: not checked yet.
