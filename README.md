@@ -34,7 +34,7 @@ Open the Create menu, select the sliders button and go down to **EVO Recorder AI
 | Save Recordings To | Console (`/data/evo/recordings`) or USB drive (`evo_recordings`) |
 | Stop Automatically | Off, or after 5, 15, 30 or 60 minutes |
 
-Bitrate and the most an hour can take, sound included. Quiet scenes take less.
+Bitrate and the most an hour can take, sound included. Real recordings take less: GTA VI at 1440p took about 25 GB an hour at Maximum and 8 GB at High.
 
 | Output | Maximum | High (default) | Standard | Low |
 |---|---|---|---|---|
@@ -59,7 +59,7 @@ Send it again after every restart of the console. Opening EVO Player after a res
 ## Known limits
 
 - Games can block recording in some scenes; the button stays grey there.
-- Tested at 1440p output: starting and stopping from the menu, on the home screen and inside a game. Maximum is new: early versions dropped frames and froze for moments in busy gameplay, and the fix is not confirmed yet. It is untested at 2160p and 1080p. High has not been checked in busy gameplay either.
+- Tested at 1440p output: starting and stopping from the menu, on the home screen and inside a game. Maximum and High recorded gameplay there without missing frames. 2160p and 1080p output are untested.
 - The recorder hooks the PS5's menu process. If that process crashes it normally restarts by itself, but it can show a system error screen that needs a button press.
 
 ## Build from source

@@ -234,3 +234,9 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
     no gaps, no empty frames: the setting is obeyed. **Gameplay not proven yet.**
 52. `tools/check_clip.py <file>` finds missing frames and freezes. High (min QP not set, largest frame
     1 MB) could have the same trouble in busy scenes; no gameplay recording at High to check yet.
+
+53. User's recordings with rec helper v12, GTA VI at 1440p, both started and stopped in the game:
+    - Maximum, driving (rec_20261224_231130): 60.6 s, 3631 of 3631 frames, no freezes, sound fine, decodes,
+      keyframes at most 1156 KB of 1984, 55.5 Mbit/s = 25.0 GB/hour: **pass**, 51's fix works.
+    - High, running on foot (rec_20261224_231349): 23.9 s, 1436 of 1436 frames, no freezes, sound fine,
+      decodes, keyframes at most 237 KB of 1024, 18.5 Mbit/s = 8.3 GB/hour: **pass**. Not driving.
