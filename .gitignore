@@ -1,0 +1,11 @@
+build/
+*.elf
+*.sprx
+*.self
+*.dll
+*.bundle
+*.rco
+*.ts
+*.webm
+__pycache__/
+/re/

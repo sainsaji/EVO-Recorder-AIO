@@ -1,0 +1,15 @@
+diff --git a/projects/evoplayer/helpers/rec_helper.c b/projects/evoplayer/helpers/rec_helper.c
+index 2b300850..be35cb95 100644
+--- a/projects/evoplayer/helpers/rec_helper.c
++++ b/projects/evoplayer/helpers/rec_helper.c
+@@ -1609,8 +1609,10 @@ static void *serve(void *arg)
+     return NULL;
+ }
+ 
++int sceKernelSetProcessName(const char *);
+ int main(void)
+ {
++    sceKernelSetProcessName("RecHelper"); /* not payload.elf: mod menus end those */
+     int ls = socket(AF_INET, SOCK_STREAM, 0);
+     if (ls < 0)
+         return 1;
