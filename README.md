@@ -59,7 +59,7 @@ Send it again after every restart of the console. Opening EVO Player after a res
 ## Known limits
 
 - Games can block recording in some scenes; the button stays grey there.
-- Tested at 1440p output: starting and stopping from the menu, on the home screen and inside a game. Maximum has not been tested in busy gameplay yet, nor at 2160p and 1080p.
+- Tested at 1440p output: starting and stopping from the menu, on the home screen and inside a game. Maximum is new: an early version dropped single frames in busy gameplay, and the fix is not confirmed yet. It is untested at 2160p and 1080p.
 - The recorder hooks the PS5's menu process. If that process crashes it normally restarts by itself, but it can show a system error screen that needs a button press.
 
 ## Build from source

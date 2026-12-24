@@ -213,3 +213,12 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
 47. **Starting from the menu inside a game** (GTA VI, "controller disconnected" screen), at Maximum, and
     stopping there: 13.0 s, 777 frames, decodes: pass. The settings section works in a game too.
     Notifications: "started, 1440p, up to 47 GB an hour", "saved 0:13, 14 MB" and the folder: pass.
+
+48. User's recording rec_20261224_224748: Maximum, driving in GTA VI, started and stopped in the game,
+    57.7 s, sound without gaps, decodes, buffer at most 3 MB full, no overruns. **Fail: 25 single frames
+    missing** (3435 of 3460). Every keyframe over 1984 KB (= our largest-frame setting, 2031616 bytes)
+    lost the frame after it, 25 of 25; none of the 33 smaller ones did. Average 129 Mbit/s for the video,
+    peak second 263, 952 MB = 59 GB/hour, over the "up to 47" in the menu.
+    Cause: max QP 16 does not let the encoder shrink frames to fit.
+49. rec helper v11: max QP 51 at every resolution for Maximum. Calm screen, 15.1 s: no gaps: pass.
+    **Not proven in gameplay yet.**

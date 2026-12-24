@@ -21,14 +21,16 @@ with open(out, "wb") as o: f.retrbinary("RETR " + name + ".ts", o.write)
 for n in (name + ".ts", name + ".info"):   # our own test clip only
     try: f.sendcmd("DELE " + n)            # ftpsrv answers 226, which f.delete() rejects
     except ftplib.all_errors as e: print(e)
-p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,size",
+p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,size,flags",
                     "-of", "csv=p=0", out], capture_output=True, text=True).stdout.split()
+keys = sorted(int(l.split(",")[1]) // 1024 for l in p if "K" in l.split(",")[2])
 pk = sorted((float(a), int(b)) for a, b in (l.split(",")[:2] for l in p))
 gaps = [b[0] - a[0] for a, b in zip(pk, pk[1:]) if b[0] - a[0] > 0.025]
 dur = pk[-1][0] - pk[0][0]
 per = {}
 for t0, n in pk: per[int(t0 - pk[0][0])] = per.get(int(t0 - pk[0][0]), 0) + n * 8 / 1e6
-print(f"{len(pk)} frames, {dur:.1f} s, {len(gaps)} gaps {['%.3f' % g for g in gaps[:5]]}, biggest frame {max(n for _, n in pk) // 1024} KB")
+print(f"{len(pk)} frames, {dur:.1f} s, {len(gaps)} gaps {['%.3f' % g for g in gaps[:5]]}, biggest frame {max(n for _, n in pk) // 1024} KB, "
+      f"{sum(n < 1024 for _, n in pk)} nearly empty frames, biggest keyframes {keys[-5:]} KB")
 size = os.path.getsize(out)
 print(f"file {size / 1e6:.1f} MB = {size * 8 / dur / 1e6:.1f} Mbit/s average = {size / dur * 3600 / 1e9:.1f} GB/hour; Mbit/s by second:",
       " ".join(f"{v:.0f}" for v in per.values()))
