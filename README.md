@@ -1,22 +1,91 @@
 # EVO Recorder AIO
 
-Part of the EVO Player family. Records anything on a jailbroken PS5 (home screen and games) without a capture
-card. Firmware 13.60. GPL-3.0-or-later (contains parts of elfldr).
+**A screen recorder for jailbroken PS5, built into the console's own Create menu.** It records what the PS5 sends to the TV, without a capture card. Part of the [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) family.
 
-- `src/rec_helper.c` recorder payload (commands on 127.0.0.1:9787)
-- `src/shellui_agent.c` runs in SceShellUI, hooks the Create menu
-- `src/recrelay.c` LAN port 9788 to 9787
-- `src/trace_agent.c`, `src/inject.c` research tools
-- `tools/build.sh` builds everything into `build/`
-- `docs/findings.md` every test and its result
+Firmware **13.60** only.
+
+![The Create menu with Start New Recording selected, labelled EVO Recorder AIO](docs/images/start.png)
+
+![The Create menu while recording: Stop Recording, EVO Recorder AIO, 1440p 60 fps](docs/images/stop.png)
+
+<sub>All pictures were captured on a PS5 with the recorder itself.</sub>
+
+## Features
+
+- **Start and stop from the Create menu**, also on the home screen, where the PS5 normally greys the button out.
+- **Records at your HDMI output resolution**, up to 2160p, at 60 fps: H.264 video with AAC stereo sound in a `.ts` file.
+- **Settings in the PS5's own menu**, below Sony's, which stay as they are.
+- **Saves to the console or a USB drive.** If the drive is missing, it saves to the console.
 
 ## Settings
 
-Create menu > sliders button > **EVO Recorder AIO**: recording quality (High, Standard, Low),
-where to save (console or USB drive) and an automatic stop. The PS5's own settings above it are
-unchanged.
+Open the Create menu, select the sliders button and go down to **EVO Recorder AIO**.
 
-## Testing without a controller
+<table>
+  <tr>
+    <td valign="top"><img src="docs/images/settings.png" width="380" alt="The settings popup with the EVO Recorder AIO section below the PS5's own settings"></td>
+    <td valign="top"><img src="docs/images/quality.png" width="400" alt="The Recording Quality choices: High, Standard and Low"></td>
+  </tr>
+</table>
 
-`tools/pad.py right right cross` presses buttons in the PS5's menus (not in games);
-`tools/shot.py out.png quiet` takes a picture of the screen.
+| Setting | Choices |
+|---|---|
+| Recording Quality | High, Standard, Low (see below) |
+| Save Recordings To | Console (`/data/evo/recordings`) or USB drive (`evo_recordings`) |
+| Stop Automatically | Off, or after 5, 15, 30 or 60 minutes |
+
+| Output | High | Standard | Low |
+|---|---|---|---|
+| 2160p | 50 Mbps | 25 Mbps | 12.5 Mbps |
+| 1440p | 30 Mbps | 15 Mbps | 7.5 Mbps |
+| 1080p | 20 Mbps | 10 Mbps | 5 Mbps |
+
+## Install
+
+1. Build the payloads (see below).
+2. Send `build/rec_helper.elf` to the console's ELF loader on port 9021: `python tools/send.py build/rec_helper.elf <console IP>`.
+3. Open the Create menu.
+
+Send it again after every restart of the console. Opening EVO Player after a restart can load the older recorder built into it; send this one again afterwards.
+
+## Known limits
+
+- Games can block recording in some scenes; the button stays grey there.
+- Starting and stopping from the menu is tested on the home screen; inside games it is not tested yet with this version.
+- The recorder hooks the PS5's menu process. If that process crashes it normally restarts by itself, but it can show a system error screen that needs a button press.
+
+## Build from source
+
+Needs Docker with the image `vimod-ps5sdk:0.42` (PS5 payload SDK 0.42).
+
+```bash
+bash tools/build.sh
+```
+
+| Path | What it is |
+|---|---|
+| `src/rec_helper.c` | The recorder (commands on 127.0.0.1:9787) |
+| `src/shellui_agent.c`, `src/menu_settings.c`, `src/menu_pad.c` | The part that runs in the PS5's menu process |
+| `src/recrelay.c` | Optional, for testing: opens the recorder to your network on port 9788, without a password |
+| `src/trace_agent.c`, `src/inject.c` | Research tools |
+| `docs/findings.md` | Every test and its result |
+
+To test without a controller, `python tools/pad.py right right cross` presses buttons in the PS5's menus (not in games), and `python tools/shot.py out.png quiet` takes a picture of the screen. Both need FTP on the console, and `shot.py` also needs `recrelay`; the console's IP is written in the scripts.
+
+## Support
+
+EVO Recorder AIO is free and open source. If it is useful to you, you can support its development:
+
+<a href="https://ko-fi.com/sainsaji"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
+<a href="https://paypal.me/sainsaji99"><img src="https://img.shields.io/badge/PayPal-Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal"></a>
+
+## Credits & License
+
+Licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)).
+
+- [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom): SDK and elfldr
+- BVRE-PS5: the capture call sequence
+- etaHEN: the approach for hooking the menu process
+- HDE64 by Vyacheslav Patkov: instruction length decoder
+
+*EVO Recorder AIO is independent homebrew software and is not affiliated with, endorsed by, or associated with Sony Interactive Entertainment. All PlayStation trademarks belong to their respective owners.*
