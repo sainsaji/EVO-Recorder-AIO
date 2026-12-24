@@ -2,7 +2,7 @@
 
 **A screen recorder for jailbroken PS5, built into the console's own Create menu.** It records what the PS5 sends to the TV, without a capture card. Part of the [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) family.
 
-Firmware **13.60** only.
+Firmware **13.60** only. **[Download](https://github.com/sainsaji/EVO-Recorder-AIO/releases)** (beta)
 
 ![The Create menu with Start New Recording selected, labelled EVO Recorder AIO](docs/images/start.png)
 
@@ -42,9 +42,13 @@ Open the Create menu, select the sliders button and go down to **EVO Recorder AI
 
 ## Install
 
-1. Build the payloads (see below).
-2. Send `build/rec_helper.elf` to the console's ELF loader on port 9021: `python tools/send.py build/rec_helper.elf <console IP>`.
-3. Open the Create menu.
+You need a PS5 on firmware **13.60**, jailbroken, with an ELF loader running (port 9021). EVO Player is not required.
+
+1. Download `EVO-Recorder-AIO-<version>.elf` from the [releases page](https://github.com/sainsaji/EVO-Recorder-AIO/releases).
+2. Send it to the console with any payload sender, or from a computer on the same network: `nc -q0 <console IP> 9021 < EVO-Recorder-AIO-<version>.elf`
+3. Wait about 20 seconds, then open the Create menu. The Start button shows "EVO Recorder AIO" when you select it.
+
+Recordings are in `/data/evo/recordings`; copy them off with FTP, or watch them in EVO Player. They play in VLC.
 
 Send it again after every restart of the console. Opening EVO Player after a restart can load the older recorder built into it; send this one again afterwards.
 
@@ -56,7 +60,7 @@ Send it again after every restart of the console. Opening EVO Player after a res
 
 ## Build from source
 
-Needs Docker with the image `vimod-ps5sdk:0.42` (PS5 payload SDK 0.42).
+Needs Docker with a local image called `vimod-ps5sdk:0.42` that has the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) 0.42 in `/opt/ps5-payload-sdk`. The image is not published.
 
 ```bash
 bash tools/build.sh
