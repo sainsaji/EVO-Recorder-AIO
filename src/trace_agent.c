@@ -1,8 +1,12 @@
 /*
  * trace_agent.c - research: log what the React Native apps in SceShellUI ask
  * C# and what C# answers, to find what greys Create > Start New Recording.
- * Only reads. Loaded by inject.c; reuses shellui_agent.c's Mono binding and
- * detour. The trace can hold account data: never commit it.
+ * Loaded by inject.c; reuses shellui_agent.c's Mono binding and detour.
+ * With /user/temp/rec_rules it also rewrites what the capture menu receives,
+ * one rule a line, tab-separated:
+ *   R <Module.Method> <json>   reply of that call (whole argument array)
+ *   E <find> <replace>         text inside C>J events
+ * The trace can hold account data: never commit it.
  *
  *   J>C  NativeModuleRegistry.Invoke              module.method(args)
  *   J=C  NativeModuleRegistry.CallSerializable..  synchronous calls
@@ -70,11 +74,67 @@ static int noisy(const char *w)
 {
     static const char *skip[] = {"UIManager", "Timing", "JSTimers", "RCTEventEmitter", "Animated",
                                  "RCTNetworking", "Networking", "WebSocket", "Tracing", "Auth",
-                                 "Token", "Telemetry", NULL};
+                                 "Token", "Telemetry", "PsnAccount", "PsnEnt", NULL};
     for (int i = 0; skip[i]; ++i)
         if (strstr(w, skip[i]))
             return 1;
     return 0;
+}
+
+#define RULES_PATH "/user/temp/rec_rules"
+static MonoObject *(*m_str_new)(void *, const char *);
+static MonoObject *volatile g_menu_reg;      /* the capture menu's registry (last seen) */
+static struct { int id; char what[100]; } g_pend[16];
+static unsigned g_npend;
+
+/* The R rule for exactly this method. */
+static int rule(char kind, const char *text, char *key, size_t kcap, char *val, size_t vcap)
+{
+    FILE *f = fopen(RULES_PATH, "r");
+    if (!f)
+        return 0;
+    char ln[4096];
+    int hit = 0;
+    while (!hit && fgets(ln, sizeof ln, f)) {
+        ln[strcspn(ln, "\r\n")] = 0;
+        char *k = strchr(ln, '\t'), *v = k ? strchr(k + 1, '\t') : NULL;
+        if (ln[0] != kind || !v)
+            continue;
+        *v++ = 0;
+        ++k;
+        if (strcmp(text, k) == 0) {
+            snprintf(key, kcap, "%s", k);
+            snprintf(val, vcap, "%s", v);
+            hit = 1;
+        }
+    }
+    fclose(f);
+    return hit;
+}
+
+/* Apply every E rule once to t (o is scratch of the same size). */
+static int edit_event(char *t, char *o, size_t cap)
+{
+    FILE *f = fopen(RULES_PATH, "r");
+    if (!f)
+        return 0;
+    char ln[2048];
+    int hits = 0;
+    while (fgets(ln, sizeof ln, f)) {
+        ln[strcspn(ln, "\r\n")] = 0;
+        char *v = strncmp(ln, "E\t", 2) == 0 ? strchr(ln + 2, '\t') : NULL;
+        if (!v)
+            continue;
+        *v++ = 0;
+        char *at = strstr(t, ln + 2);
+        if (!at)
+            continue;
+        snprintf(o, cap, "%.*s%s%s", (int)(at - t), t, v, at + strlen(ln + 2));
+        memcpy(t, o, cap);
+        ++hits;
+    }
+    fclose(f);
+    return hits;
 }
 
 static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoObject *args)
@@ -95,6 +155,18 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
     put_mstr(w + n, sizeof w - n, s);
     struct mstr *as = args ? (struct mstr *)m_to_string(args, &exc) : NULL;
     emit(kind, reg, w, exc ? NULL : as);
+    if (strncmp(w, "VshNMCaptureMenu", 16) == 0)
+        g_menu_reg = reg;
+    if (reg == g_menu_reg && as && !exc && strstr(w, "GetRunningAppList")) {
+        char a[64];
+        int res;
+        put_mstr(a, sizeof a, as);
+        if (sscanf(a, " [ %d", &res) == 1) {
+            unsigned i = g_npend++ % 16;
+            snprintf(g_pend[i].what, sizeof g_pend[i].what, "%s", w);
+            g_pend[i].id = res;
+        }
+    }
 }
 
 __attribute__((used)) static void on_invoke(MonoObject *reg, MonoObject *inst, int mod, int meth,
@@ -111,28 +183,57 @@ __attribute__((used)) static void on_sync(MonoObject *reg, MonoObject *inst, int
     log_call("J=C", reg, mod, meth, args);
 }
 
-__attribute__((used)) static void on_callfn(MonoObject *self, struct mstr *mod, struct mstr *meth,
+__attribute__((used)) static struct mstr *on_callfn(MonoObject *self, struct mstr *mod, struct mstr *meth,
                                             struct mstr *args)
 {
     char w[200];
     size_t n = put_mstr(w, 100, mod);
     if (noisy(w))
-        return;
+        return args;
     w[n++] = '.';
     put_mstr(w + n, sizeof w - n, meth);
     emit("C>J", self, w, args);
+    /* only the capture menu's own events, ASCII only so a rebuild is exact */
+    if (args && args->len < 3000) {
+        char t[4200], o[4200];
+        int ascii = 1;
+        for (int i = 0; i < args->len; ++i) {
+            ascii &= args->ch[i] < 128;
+            t[i] = (char)args->ch[i];
+        }
+        t[args->len] = 0;
+        if (ascii && (strstr(t, "pscapturemenu:main") || strstr(t, "onUpdateRecordingState") ||
+                      strstr(t, "VshNMCaptureMenu")) &&
+            edit_event(t, o, sizeof t)) {
+            args = (struct mstr *)m_str_new(m_root(), t);
+            emit("C>J*", self, w, args);
+        }
+    }
+    return args;
 }
 
-__attribute__((used)) static void on_callback(MonoObject *self, int id, struct mstr *args)
+__attribute__((used)) static struct mstr *on_callback(MonoObject *self, int id, struct mstr *args)
 {
     char w[24];
     snprintf(w, sizeof w, "#%d", id);
     emit("CB ", self, w, args);
+    for (int i = 0; i < 16; ++i) {
+        if (!id || g_pend[i].id != id)
+            continue;
+        char k[100], v[3000];
+        g_pend[i].id = 0;
+        if (rule('R', g_pend[i].what, k, sizeof k, v, sizeof v)) {
+            args = (struct mstr *)m_str_new(m_root(), v);
+            emit("CB*", self, k, args);
+        }
+    }
+    return args;
 }
 
 /* Log, then jump to the original with every argument register intact: the
- * original returns (or throws) straight to its caller. */
-#define THUNK(name, logger)                                                       \
+ * original returns (or throws) straight to its caller. keep: store the
+ * logger's result in the saved copy of one argument, or nothing. */
+#define THUNK(name, logger, keep)                                                      \
     __attribute__((used)) static void *orig_##name;                               \
     __attribute__((naked)) static void thunk_##name(void)                         \
     {                                                                             \
@@ -140,16 +241,16 @@ __attribute__((used)) static void on_callback(MonoObject *self, int id, struct m
                 "pushq %rax\n pushq %rdi\n pushq %rsi\n pushq %rdx\n"             \
                 "pushq %rcx\n pushq %r8\n pushq %r9\n pushq %r10\n pushq %r11\n"  \
                 "pushq %rbx\n"                                                    \
-                "andq $-16,%rsp\n callq " #logger "\n"                            \
+                "andq $-16,%rsp\n callq " #logger "\n" keep                       \
                 "leaq -80(%rbp),%rsp\n"                                           \
                 "popq %rbx\n popq %r11\n popq %r10\n popq %r9\n popq %r8\n"       \
                 "popq %rcx\n popq %rdx\n popq %rsi\n popq %rdi\n popq %rax\n"     \
                 "popq %rbp\n jmpq *orig_" #name "(%rip)\n");                      \
     }
-THUNK(invoke, on_invoke)
-THUNK(sync, on_sync)
-THUNK(callfn, on_callfn)
-THUNK(callback, on_callback)
+THUNK(invoke, on_invoke, "")
+THUNK(sync, on_sync, "")
+THUNK(callfn, on_callfn, "movq %rax,-40(%rbp)\n")     /* rcx */
+THUNK(callback, on_callback, "movq %rax,-32(%rbp)\n") /* rdx */
 
 static void *trace_thread(void *arg)
 {
@@ -159,8 +260,9 @@ static void *trace_thread(void *arg)
     if (bind_mono() || kernel_dynlib_handle(-1, "libmonosgen-2.0.sprx", &h))
         return NULL;
     m_to_string = (void *)kernel_dynlib_dlsym(-1, h, "mono_object_to_string");
-    if (!m_to_string) {
-        mark("no mono_object_to_string");
+    m_str_new = (void *)kernel_dynlib_dlsym(-1, h, "mono_string_new");
+    if (!m_to_string || !m_str_new) {
+        mark("no mono_object_to_string/mono_string_new");
         return NULL;
     }
     m_attach(m_root());
