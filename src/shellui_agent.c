@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 18   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 19   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -190,9 +190,12 @@ static void do_toggle(void)
     }
     mark("toggle -> '%s'", r);
     if (strncmp(r, "STARTED", 7) == 0) {
-        char name[96] = "", res[16] = "";
-        sscanf(r, "STARTED %95s %15s", name, res);
-        toast("EVO Recorder AIO: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
+        char name[96] = "", res[16] = "", note[16] = "";
+        sscanf(r, "STARTED %95s %15s %15s", name, res, note);
+        if (strcmp(note, "nousb") == 0)
+            toast("EVO Recorder AIO: started, %s.\nNo USB drive found: saving to the console.", res);
+        else
+            toast("EVO Recorder AIO: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
               res);
     } else if (strncmp(r, "STOPPED", 7) == 0) {
         char name[96] = "";
@@ -327,12 +330,18 @@ static size_t g_pool_used;
 static uint8_t *pool_alloc(size_t n)
 {
     if (!g_pool) {
-        g_pool = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-        if (g_pool == MAP_FAILED || kernel_mprotect(getpid(), (intptr_t)g_pool, 0x4000,
-                                                    PROT_READ | PROT_WRITE | PROT_EXEC)) {
-            g_pool = NULL;
-            return NULL;
+        void *m = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        /* like the target page in detour(): can fail once right after the injection */
+        for (int i = 0; m == MAP_FAILED || kernel_mprotect(getpid(), (intptr_t)m, 0x4000,
+                                                           PROT_READ | PROT_WRITE | PROT_EXEC);
+             ++i) {
+            if (m == MAP_FAILED || i == 20) {
+                mark("no memory for trampolines");
+                return NULL;
+            }
+            usleep(100000);
         }
+        g_pool = m;
     }
     n = (n + 15) & ~(size_t)15;
     if (g_pool_used + n > 0x4000)
@@ -637,6 +646,8 @@ static struct mstr *splice16(struct mstr *s, int at, int lf, const char *to)
     return r ? r : s;
 }
 
+#include "menu_settings.c"
+
 /* ReactBridge.CallFunction(module, method, args): events into any RN app. */
 __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod, struct mstr *meth,
                                                    struct mstr *args)
@@ -644,6 +655,8 @@ __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod,
     static const char from[] = "\\\"request\\\":\\\"system\\\"", to[] = "\\\"request\\\":\\\"game\\\"";
     static const char idle[] = "\"progress\": \"idle\"", busy[] = "\"progress\": \"recording\"";
     (void)mod;
+    if (args && meth && self == g_open_bridge && meth->len == 12 && find16(meth, "receiveEvent") == 0)
+        return on_view_event(args);
     if (!args || !meth || meth->len != 4 || meth->ch[0] != 'e' || args->len > 2000)
         return args;
     /* Sony's recorder is idle while EVO records: the menu then offers Start.
@@ -657,6 +670,7 @@ __attribute__((used)) static struct mstr *on_event(void *self, struct mstr *mod,
     if (self == g_open_bridge && find16(args, "\"appStateDidChange\"") >= 0 &&
         find16(args, "\"inactive\"") >= 0) {
         g_open_bridge = NULL;
+        g_set.list = g_set.button = 0;
         mark("menu closed");
         return args;
     }
@@ -719,6 +733,7 @@ static volatile uint32_t g_module;     /* GC handle of the CaptureMenuModule */
 
 static void hook_manual(MonoObject *self, MonoObject *promise)
 {
+    settings_thread();
     if (!g_module || m_gch_target(g_module) != self)
         g_module = m_gch_new(self, 0);
     orig_manual(self, promise);
@@ -880,6 +895,10 @@ static void *agent_thread(void *arg)
     uintptr_t tl = detour("SetTextObjectToTranslate", lb, (void *)thunk_label, &orig_label);
     if (tm && tv && pthread_create(&w, NULL, state_thread, NULL) == 0)
         pthread_detach(w);
+    uintptr_t uc = method_code(rn, br, "NativeModuleRegistry", "Invoke", 4);
+    uintptr_t tu = tv && tm && settings_init()
+                       ? detour("Invoke", uc, (void *)thunk_uicall, &orig_uicall) : 0;
+    mark("settings section: %s", tu ? "hooked" : "NOT hooked");
     mark("module %s, labels %s", tm ? "hooked" : "NOT hooked", tl ? "hooked" : "NOT hooked");
     mark("record button on system screens: %s", tv ? "hooked" : "NOT hooked");
     mark("agent v%d ready: start %s, stop %s", AGENT_VERSION, ts ? "hooked" : "NOT hooked",

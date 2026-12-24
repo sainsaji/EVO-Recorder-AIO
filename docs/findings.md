@@ -145,3 +145,27 @@ Open: the same inside a game; the Start label (needs the pad to select it);
 other output modes than 1440p.
 
 Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier name.
+
+## Settings popup (24 Dec 2026)
+
+28. **Button presses without a pad**: `RCTEventEmitter.receiveEvent [tag,"topPress",{"target":tag}]`
+    through `ReactInstance.InvokeFunction` (queues to the JS thread). `topClick` and `topSelect` do
+    nothing. `tools/press.py <testID> topPress` (needs the trace agent).
+29. **The sliders button opens a popup inside the menu**, not the Settings app: Screenshots (file
+    type, 8K) and Video Clips (file type, mic audio, party audio). It is a native list
+    (`RCTListViewPS` in `RCTPopupMenu`) of `RCTMenuListDropdown` / `RCTMenuListSwitch` rows, all JSON
+    through `UIManager`. The list asks JS for rows by index (`topListItemUpdate`); JS creates each and
+    attaches it with `manageChildren [list,[],[],[item],[index],[]]`.
+30. **Bug**: a hook could silently go missing: the trampoline page's `kernel_mprotect` can fail once
+    right after the injection, and was neither retried nor logged. Now both (seen with `Invoke`).
+31. **Recorder settings** (`SETTINGS`, `SET quality|save|stop`): change, are kept in the config file,
+    and wrong values are refused: pass. `SETTINGS` sees the USB drive and free space. Not tested yet:
+    a recording at Low, to USB, with the drive missing, or ended by the time limit.
+32. **Agent v19, our own section in the popup** (`src/menu_settings.c`): all hooks install in a fresh
+    ShellUI. NOT seen on screen yet, and the dropdown's change event is still a guess (`SET_EVENTS`).
+33. **System Software Error CE-108262-9** (NPXS40087) at 21:44:38. v19 was injected into a ShellUI
+    that already held v18 and the tracer; it stopped after its first log line and never got ready.
+    The error was logged about when that ShellUI was ended with `restart_shellui`, the seventh forced
+    restart in half an hour. Likely the stacked injections, not proven. The error screen
+    needs a pad press; `navigateToHome` does not close it.
+    From now on: fewer forced restarts, and check for "ready" after each injection.

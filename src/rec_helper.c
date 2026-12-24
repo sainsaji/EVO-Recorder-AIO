@@ -13,17 +13,22 @@
  *   PING                    -> "EVO-REC <version>"
  *   STATUS                  -> "IDLE [last error]"
  *                              "REC <secs> <bytes> <frames> <res> <name>"
- *   START <high|standard> <dir>
+ *   START <high|standard|low> <dir>
  *                           -> "OK <name>" once the capture runs, or
  *                              "ERR <reason>"
  *   STOP                    -> "OK <name> <frames> <secs>" once the files are
  *                              closed, or "ERR <reason>"
  *   QUIT                    -> "OK", then exits (refused while recording)
- *   CONFIG <high|standard> <dir>
+ *   CONFIG <high|standard|low> <dir>
  *                           -> "OK": what TOGGLE starts with (EVO's settings,
  *                              kept in CONF_PATH)
- *   TOGGLE                  -> "STARTED <name> <res>" or
+ *   TOGGLE                  -> "STARTED <name> <res> [nousb]" or
  *                              "STOPPED <name> <frames> <secs>" or "ERR ..."
+ *   SETTINGS                -> "OK <high|standard|low> <internal|usb> <stop min>
+ *                              <high Mbit/s or 0> <usb mounted> <console GB
+ *                              free> <usb GB free>", for the menu's settings
+ *   SET <quality|save|stop> <value>
+ *                           -> "OK": change one of them (values as above)
  *   CREATEMENU <on|off>     -> "OK": whether the PS5 Create menu's "Start
  *                              Recording" records with EVO (kept in CONF_PATH)
  *
@@ -53,6 +58,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -71,7 +78,7 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #define EVO_REC_HELPER_PORT 9787
 #endif
 #define REC_VERSION         9   /* include/evo_rec.h EVO_REC_VERSION */
-#define SHELLUI_AGENT_VERSION 18 /* helpers/shellui_agent.c AGENT_VERSION */
+#define SHELLUI_AGENT_VERSION 19 /* helpers/shellui_agent.c AGENT_VERSION */
 #define CONF_PATH           "/data/evo/rec_helper.conf"
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
 #define AGENT_SONY_FLAG     "/user/temp/evo_createmenu_sony"
@@ -247,7 +254,7 @@ static int bind_libraries(void)
 
 /* ---------- capture options ---------- */
 
-enum preset { PRESET_HIGH, PRESET_STANDARD };
+enum preset { PRESET_HIGH, PRESET_STANDARD, PRESET_LOW };
 
 struct quality {
     uint32_t res;
@@ -259,7 +266,7 @@ struct quality {
     const char *label;
 };
 
-/* High: 50 / 30 / 20 Mbit/s; Standard: half. minqp 14 keeps 4K keyframes
+/* High: 50 / 30 / 20 Mbit/s; Standard: half; Low: a quarter. minqp 14 keeps 4K keyframes
  * under the frame budget. */
 static struct quality pick_quality(uint32_t out_mode, enum preset preset)
 {
@@ -272,6 +279,8 @@ static struct quality pick_quality(uint32_t out_mode, enum preset preset)
         q = (struct quality){ RES_1080P, 14, 20000000, 0, 384, 320, 512, 0x3c000, "1080p" };
     if (preset == PRESET_STANDARD)
         q.bitrate /= 2;
+    else if (preset == PRESET_LOW)
+        q.bitrate /= 4;
     return q;
 }
 
@@ -885,6 +894,10 @@ static void write_info(const char *dir, const char *name, const struct quality *
 }
 
 /* Reads until STOP, a write error or a capture error. Returns why it ended. */
+/* The menu's "Stop Automatically": length of this recording, 0 = no limit. */
+static volatile uint64_t g_stop_after_us;
+#define AUTO_STOP "time limit"
+
 static const char *read_loop(int64_t vh, int64_t ah, const uint8_t *ps, size_t ps_len,
                              struct ts *o, int *packets_out)
 {
@@ -895,6 +908,11 @@ static const char *read_loop(int64_t vh, int64_t ah, const uint8_t *ps, size_t p
     uint64_t bytes = 0;
     const char *end = "stop";
     while (!stop_wanted()) {
+        uint64_t limit = g_stop_after_us;
+        if (limit && now_us() - g_began_us >= limit) {
+            end = AUTO_STOP;
+            break;
+        }
         int progress = 0;
         for (int k = 0; k < 8; ++k) {
             uint64_t meta[2] = { 16, 0 };
@@ -1002,6 +1020,27 @@ static int capture_init(void)
     return 0;
 }
 
+typedef struct {
+    char pad[45];
+    char message[3075];
+} notify_request_t;
+
+int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
+
+static void notify(const char *fmt, ...)
+{
+    static notify_request_t req;
+    memset(&req, 0, sizeof req);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(req.message, sizeof req.message, fmt, ap);
+    va_end(ap);
+    sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+}
+
+static volatile int g_high_mbit;    /* of the last output mode seen; 0 = none yet */
+static void conf_save(void);
+
 static void session(void)
 {
     if (capture_init() != 0) {
@@ -1015,6 +1054,11 @@ static void session(void)
     if (rc < 0) {
         set_error("output mode %#x", (unsigned)rc);
         goto term;
+    }
+    int mbit = (int)(pick_quality(mode, PRESET_HIGH).bitrate / 1000000);
+    if (mbit != g_high_mbit) {
+        g_high_mbit = mbit;
+        conf_save();
     }
 
     rc = g_ra.reg(q.profile, ra_callback, NULL);
@@ -1097,7 +1141,10 @@ static void session(void)
         write_info(g_dir, g_name, &q, frames, packets, bytes, secs, end);
         LOG("ended (%s): %d frames, %d audio packets, %llu bytes, %.1f s",
             end, frames, packets, (unsigned long long)bytes, secs);
-        if (strcmp(end, "stop") != 0)
+        if (strcmp(end, AUTO_STOP) == 0)
+            notify("EVO Recorder AIO: time limit reached, saved (%d:%02d).\nEVO > Browse > Recordings",
+                   (int)(secs + 0.5) / 60, (int)(secs + 0.5) % 60);
+        else if (strcmp(end, "stop") != 0)
             set_error("recording ended: %s", end);
         if (frames == 0) {
             /* nothing was recorded: leave no empty entry in Recordings */
@@ -1152,7 +1199,7 @@ static void do_start(const char *args, char *reply, size_t cap)
 {
     char preset[16], dir[192];
     if (sscanf(args, "%15s %191s", preset, dir) != 2 || dir[0] != '/') {
-        snprintf(reply, cap, "ERR usage: START <high|standard> <dir>");
+        snprintf(reply, cap, "ERR usage: START <high|standard|low> <dir>");
         return;
     }
     /* check and claim under one lock, so two STARTs cannot both pass */
@@ -1184,7 +1231,10 @@ static void do_start(const char *args, char *reply, size_t cap)
     snprintf(g_name, sizeof g_name, "rec_%04d%02d%02d_%02d%02d%02d", tm.tm_year + 1900,
              tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     snprintf(g_dir, sizeof g_dir, "%s", dir);
-    g_preset = strcmp(preset, "standard") == 0 ? PRESET_STANDARD : PRESET_HIGH;
+    g_preset = strcmp(preset, "standard") == 0 ? PRESET_STANDARD
+             : strcmp(preset, "low") == 0      ? PRESET_LOW
+                                               : PRESET_HIGH;
+    g_stop_after_us = 0;    /* do_toggle sets it: only the Create menu's recordings */
     pthread_mutex_unlock(&g_mx);
 
     pthread_t th;
@@ -1272,6 +1322,40 @@ static void do_status(char *reply, size_t cap)
 static char g_cfg_preset[16] = "high";
 static char g_cfg_dir[192] = "/data/evo/recordings";
 static volatile int g_createmenu = 1;
+static volatile int g_cfg_stop;     /* minutes, 0 = off */
+
+#define DIR_INTERNAL "/data/evo/recordings"
+
+/* <mount>/evo_recordings of the first USB drive that is really there: the
+ * /mnt/usbN folders exist without one, on their parent's file system. */
+static int usb_dir(char *out, size_t cap)
+{
+    for (int i = 0; i < 8; ++i) {
+        char m[24];
+        struct statfs fs;
+        snprintf(m, sizeof m, "/mnt/usb%d", i);
+        if (statfs(m, &fs) == 0 && strcmp(fs.f_mntonname, m) == 0) {
+            snprintf(out, cap, "%s/evo_recordings", m);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* "/mnt/usb0/evo_recordings" -> "/mnt/usb0", in place */
+static const char *usb_mount(char *dir)
+{
+    dir[9] = 0;
+    return dir;
+}
+
+static int free_gb(const char *path)
+{
+    struct statfs fs;
+    if (statfs(path, &fs) != 0 || fs.f_bavail < 0)
+        return 0;
+    return (int)((uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize / 1000000000u);
+}
 
 static void conf_save(void)
 {
@@ -1279,7 +1363,8 @@ static void conf_save(void)
     if (!f)
         return;
     pthread_mutex_lock(&g_mx);
-    fprintf(f, "%s %s %d\n", g_cfg_preset, g_cfg_dir, g_createmenu);
+    fprintf(f, "%s %s %d %d %d\n", g_cfg_preset, g_cfg_dir, g_createmenu, g_cfg_stop,
+            g_high_mbit);
     pthread_mutex_unlock(&g_mx);
     fclose(f);
 }
@@ -1302,11 +1387,13 @@ static void conf_load(void)
     FILE *f = fopen(CONF_PATH, "r");
     if (f) {
         char preset[16], dir[192];
-        int cm = 1;
-        if (fscanf(f, "%15s %191s %d", preset, dir, &cm) >= 2 && dir[0] == '/') {
+        int cm = 1, stop = 0, mbit = 0;
+        if (fscanf(f, "%15s %191s %d %d %d", preset, dir, &cm, &stop, &mbit) >= 2 && dir[0] == '/') {
             snprintf(g_cfg_preset, sizeof g_cfg_preset, "%s", preset);
             snprintf(g_cfg_dir, sizeof g_cfg_dir, "%s", dir);
             g_createmenu = cm != 0;
+            g_cfg_stop = stop > 0 && stop <= 600 ? stop : 0;
+            g_high_mbit = mbit;
         }
         fclose(f);
     }
@@ -1318,7 +1405,7 @@ static void do_config(const char *args, char *reply, size_t cap)
 {
     char preset[16], dir[192];
     if (sscanf(args, "%15s %191s", preset, dir) != 2 || dir[0] != '/') {
-        snprintf(reply, cap, "ERR usage: CONFIG <high|standard> <dir>");
+        snprintf(reply, cap, "ERR usage: CONFIG <high|standard|low> <dir>");
         return;
     }
     pthread_mutex_lock(&g_mx);
@@ -1327,6 +1414,51 @@ static void do_config(const char *args, char *reply, size_t cap)
     pthread_mutex_unlock(&g_mx);
     conf_save();
     snprintf(reply, cap, "OK");
+}
+
+static void do_settings(char *reply, size_t cap)
+{
+    char usb[64];
+    int have = usb_dir(usb, sizeof usb);
+    pthread_mutex_lock(&g_mx);
+    snprintf(reply, cap, "OK %s %s %d %d %d %d %d", g_cfg_preset,
+             strncmp(g_cfg_dir, "/mnt/usb", 8) == 0 ? "usb" : "internal", g_cfg_stop, g_high_mbit,
+             have, free_gb("/data"), have ? free_gb(usb_mount(usb)) : 0);
+    pthread_mutex_unlock(&g_mx);
+}
+
+static void do_set(const char *args, char *reply, size_t cap)
+{
+    char key[16], val[16], *end;
+    if (sscanf(args, "%15s %15s", key, val) != 2) {
+        snprintf(reply, cap, "ERR usage: SET <quality|save|stop> <value>");
+        return;
+    }
+    int ok = 0;
+    char dir[64];
+    pthread_mutex_lock(&g_mx);
+    if (strcmp(key, "quality") == 0) {
+        ok = strcmp(val, "high") == 0 || strcmp(val, "standard") == 0 || strcmp(val, "low") == 0;
+        if (ok)
+            snprintf(g_cfg_preset, sizeof g_cfg_preset, "%s", val);
+    } else if (strcmp(key, "save") == 0 && strcmp(val, "internal") == 0) {
+        ok = 1;
+        snprintf(g_cfg_dir, sizeof g_cfg_dir, "%s", DIR_INTERNAL);
+    } else if (strcmp(key, "save") == 0 && strcmp(val, "usb") == 0) {
+        ok = 1;
+        snprintf(g_cfg_dir, sizeof g_cfg_dir, "%s",
+                 usb_dir(dir, sizeof dir) ? dir : "/mnt/usb0/evo_recordings");
+    } else if (strcmp(key, "stop") == 0) {
+        long m = strtol(val, &end, 10);
+        ok = !*end && m >= 0 && m <= 600;
+        if (ok)
+            g_cfg_stop = (int)m;
+    }
+    pthread_mutex_unlock(&g_mx);
+    if (ok)
+        conf_save();
+    LOG("SET %s %s -> %s", key, val, ok ? "OK" : "refused");
+    snprintf(reply, cap, ok ? "OK" : "ERR bad value");
 }
 
 static void do_createmenu(const char *arg, char *reply, size_t cap)
@@ -1350,8 +1482,15 @@ static void do_toggle(char *reply, size_t cap)
 {
     pthread_mutex_lock(&g_mx);
     int recording = g_state == ST_RECORDING || g_state == ST_STARTING;
-    char args[220];
-    snprintf(args, sizeof args, "%s %s", g_cfg_preset, g_cfg_dir);
+    char args[220], usb[64];
+    const char *dir = g_cfg_dir;
+    int fallback = 0;
+    if (!recording && strncmp(dir, "/mnt/usb", 8) == 0) {
+        /* the drive may be in another port, or gone */
+        fallback = !usb_dir(usb, sizeof usb);
+        dir = fallback ? DIR_INTERNAL : usb;
+    }
+    snprintf(args, sizeof args, "%s %s", g_cfg_preset, dir);
     pthread_mutex_unlock(&g_mx);
     char r[256];
     if (recording) {
@@ -1364,7 +1503,8 @@ static void do_toggle(char *reply, size_t cap)
         do_start(args, r, sizeof r);
         if (strncmp(r, "OK ", 3) == 0) {
             pthread_mutex_lock(&g_mx);
-            snprintf(reply, cap, "STARTED %s %s", r + 3, g_res_label);
+            g_stop_after_us = (uint64_t)g_cfg_stop * 60 * 1000000;
+            snprintf(reply, cap, "STARTED %s %s%s", r + 3, g_res_label, fallback ? " nousb" : "");
             pthread_mutex_unlock(&g_mx);
         } else {
             snprintf(reply, cap, "%s", r);
@@ -1590,6 +1730,10 @@ static void *serve(void *arg)
         LOG("TOGGLE -> %s", reply);
     } else if (strncmp(line, "CONFIG ", 7) == 0) {
         do_config(line + 7, reply, sizeof reply);
+    } else if (strcmp(line, "SETTINGS") == 0) {
+        do_settings(reply, sizeof reply);
+    } else if (strncmp(line, "SET ", 4) == 0) {
+        do_set(line + 4, reply, sizeof reply);
     } else if (strncmp(line, "CREATEMENU ", 11) == 0) {
         do_createmenu(line + 11, reply, sizeof reply);
     } else if (strcmp(line, "QUIT") == 0) {

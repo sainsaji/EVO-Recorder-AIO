@@ -6,6 +6,8 @@
  * one rule a line, tab-separated:
  *   R <Module.Method> <json>   reply of that call (whole argument array)
  *   E <find> <replace>         text inside C>J events
+ * /user/temp/rec_call (one line "module<TAB>method<TAB>json args") is sent once
+ * into the capture menu's JS, e.g. a button's topClick.
  * The trace can hold account data: never commit it.
  *
  *   J>C  NativeModuleRegistry.Invoke              module.method(args)
@@ -21,14 +23,14 @@
 #define TRACE_PATH "/user/temp/rec_trace.log"
 #define TRACE_MAX  (6 * 1024 * 1024)
 #define BUF_SZ     (1024 * 1024)
-#define ARG_MAX_   1500
+#define ARG_MAX_   7000
 
 static char g_buf[BUF_SZ];
 static size_t g_len;
 static unsigned long g_dropped;
 static pthread_mutex_t g_tmu = PTHREAD_MUTEX_INITIALIZER;
 static MonoObject *(*m_to_string)(MonoObject *, MonoObject **);
-static void *g_getmod, *g_getmeth;
+static void *g_getmod, *g_getmeth, *g_syncm;
 
 static size_t put_mstr(char *out, size_t cap, const struct mstr *s)
 {
@@ -82,6 +84,7 @@ static int noisy(const char *w)
 #define RULES_PATH "/user/temp/rec_rules"
 static MonoObject *(*m_str_new)(void *, const char *);
 static MonoObject *volatile g_menu_reg;      /* the capture menu's registry (last seen) */
+static volatile uint32_t g_menu_inst;        /* GC handle: the menu's ReactInstance */
 static struct { int id; char what[100]; } g_pend[16];
 static unsigned g_npend;
 
@@ -145,10 +148,12 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
         return;
     size_t n = put_mstr(w, 100, s);
     if (reg == g_menu_reg && strstr(w, "UIManager")) {
-        /* the menu's own views: only those that carry text */
+        /* the menu's own views, with the method */
         struct mstr *t = args ? (struct mstr *)m_to_string(args, &exc) : NULL;
-        if (!exc && t && (find16(t, "\"text\"") >= 0 || find16(t, "msgid_") >= 0))
-            emit("UI ", reg, w, t);
+        struct mstr *ms = exc ? NULL : m_invoke(g_getmeth, reg, a2, &exc);
+        w[n++] = '.';
+        put_mstr(w + n, sizeof w - n, exc ? NULL : ms);
+        emit("UI ", reg, w, exc ? NULL : t);
         return;
     }
     if (noisy(w))
@@ -162,6 +167,8 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
     emit(kind, reg, w, exc ? NULL : as);
     if (strncmp(w, "VshNMCaptureMenu", 16) == 0)
         g_menu_reg = reg;
+    if (g_menu_reg == reg && strcmp(kind, "J>C") == 0 && strstr(w, "IsManualVideoRecording"))
+        settings_thread();
     if (reg == g_menu_reg && as && !exc && (strstr(w, "GetRunningAppList") || strstr(w, "IsManualVideoRecording"))) {
         char a[64];
         int res;
@@ -174,26 +181,71 @@ static void log_call(const char *kind, MonoObject *reg, int mod, int meth, MonoO
     }
 }
 
-__attribute__((used)) static void on_invoke(MonoObject *reg, MonoObject *inst, int mod, int meth,
+__attribute__((used)) static MonoObject *on_invoke(MonoObject *reg, MonoObject *inst, int mod, int meth,
                                             MonoObject *args)
 {
-    (void)inst;
+    args = on_uicall(reg, inst, mod, meth, args);
     log_call("J>C", reg, mod, meth, args);
+    if (inst && reg == g_menu_reg && (!g_menu_inst || m_gch_target(g_menu_inst) != inst))
+        g_menu_inst = m_gch_new(inst, 0);
+    return args;
 }
 
 __attribute__((used)) static void on_sync(MonoObject *reg, MonoObject *inst, int mod, int meth,
                                           MonoObject *args)
 {
-    (void)inst;
     log_call("J=C", reg, mod, meth, args);
+    /* the events a kind of view declares: ask again, only to log the answer */
+    struct mstr *s = args ? (struct mstr *)m_to_string(args, &(MonoObject *){NULL}) : NULL;
+    if (s && find16(s, "RCTMenuListDropdown") >= 0) {
+        void *a[4] = {inst, &mod, &meth, args};
+        MonoObject *exc = NULL, *r = m_invoke(g_syncm, reg, a, &exc);
+        if (r && !exc)
+            emit("CONST", reg, "RCTMenuListDropdown", (struct mstr *)m_to_string(r, &exc));
+    }
+}
+
+#define CALL_PATH "/user/temp/rec_call"
+
+/* trace_thread: send a requested call; InvokeFunction queues it for the JS thread. */
+static void poll_call(void)
+{
+    char ln[2048] = "";
+    FILE *f = fopen(CALL_PATH, "r");
+    if (!f)
+        return;
+    fgets(ln, sizeof ln, f);
+    fclose(f);
+    unlink(CALL_PATH);
+    ln[strcspn(ln, "\r\n")] = 0;
+    char *me = strchr(ln, '\t'), *ar = me ? strchr(me + 1, '\t') : NULL;
+    MonoObject *exc = NULL, *inst = g_menu_inst ? m_gch_target(g_menu_inst) : NULL;
+    void *as = m_asm_open(m_root(), "/system_ex/common_ex/lib/Newtonsoft.Json.PlayStation.dll");
+    void *ja = as ? m_class(m_asm_image(as), "Newtonsoft.Json.Linq", "JArray") : NULL;
+    void *parse = ja ? m_method(ja, "Parse", 1) : NULL;
+    void *call = inst ? m_method(m_obj_class(inst), "InvokeFunction", 4) : NULL;
+    if (!ar || !parse || !call) {
+        mark("call: args %d parse %d instance %d method %d", !!ar, !!parse, !!inst, !!call);
+        return;
+    }
+    *me++ = 0;
+    *ar++ = 0;
+    void *p[1] = {m_str_new(m_root(), ar)};
+    MonoObject *arr = m_invoke(parse, NULL, p, &exc);
+    if (!exc && arr) {
+        void *a[4] = {m_str_new(m_root(), ln), m_str_new(m_root(), me), arr, m_str_new(m_root(), "t")};
+        m_invoke(call, inst, a, &exc);
+    }
+    mark("call: %s.%s %s%s", ln, me, ar, exc ? " -> exception" : "");
 }
 
 __attribute__((used)) static struct mstr *on_callfn(MonoObject *self, struct mstr *mod, struct mstr *meth,
                                             struct mstr *args)
 {
     char w[200];
+    args = on_event(self, mod, meth, args);   /* the real agent's work, then log it */
     size_t n = put_mstr(w, 100, mod);
-    if (noisy(w))
+    if (noisy(w) && strcmp(w, "RCTEventEmitter"))
         return args;
     w[n++] = '.';
     put_mstr(w + n, sizeof w - n, meth);
@@ -220,6 +272,7 @@ __attribute__((used)) static struct mstr *on_callfn(MonoObject *self, struct mst
 __attribute__((used)) static struct mstr *on_callback(MonoObject *self, int id, struct mstr *args)
 {
     char w[24];
+    args = on_reply(self, id, args);
     snprintf(w, sizeof w, "#%d", id);
     emit("CB ", self, w, args);
     for (int i = 0; i < 16; ++i) {
@@ -235,7 +288,7 @@ __attribute__((used)) static struct mstr *on_callback(MonoObject *self, int id, 
     return args;
 }
 
-THUNK(invoke, on_invoke, "")
+THUNK(invoke, on_invoke, "movq %rax,-48(%rbp)\n")       /* r8 */
 THUNK(sync, on_sync, "")
 THUNK(tcallfn, on_callfn, "movq %rax,-40(%rbp)\n")     /* rcx */
 THUNK(tcallback, on_callback, "movq %rax,-32(%rbp)\n") /* rdx */
@@ -261,7 +314,9 @@ static void *trace_thread(void *arg)
     void *c = a ? m_class(m_asm_image(a), ns, "NativeModuleRegistry") : NULL;
     g_getmod = c ? m_method(c, "GetModuleName", 1) : NULL;
     g_getmeth = c ? m_method(c, "GetMethodName", 2) : NULL;
-    if (!g_getmod || !g_getmeth) {
+    g_syncm = c ? m_method(c, "CallSerializableNativeHook", 4) : NULL;
+    mark("settings: %s", settings_init() ? "ready" : "NOT ready");
+    if (!g_getmod || !g_getmeth || !g_syncm) {
         mark("no registry names");
         return NULL;
     }
@@ -280,6 +335,7 @@ static void *trace_thread(void *arg)
     unlink(TRACE_PATH);
     while (total < TRACE_MAX) {
         usleep(500000);
+        poll_call();
         pthread_mutex_lock(&g_tmu);
         size_t n = g_len;
         memcpy(out, g_buf, n);
