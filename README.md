@@ -56,6 +56,8 @@ Recordings are in `/data/evo/recordings`; copy them off with FTP, or watch them 
 
 Send it again after every restart of the console. Opening EVO Player after a restart can load the older recorder built into it; send this one again afterwards.
 
+**Updating:** restart the console and jailbreak it again before you send a newer version.
+
 ## Known limits
 
 - Games can block recording in some scenes; the button stays grey there.
@@ -79,6 +81,8 @@ bash tools/build.sh
 | `docs/findings.md` | Every test and its result |
 
 To test without a controller, `python tools/pad.py right right cross` presses buttons in the PS5's menus (not in games), and `python tools/shot.py out.png quiet` takes a picture of the screen. Both need FTP on the console, and `shot.py` also needs `recrelay`; the console's IP is written in the scripts.
+
+To check recordings (needs FFmpeg on the computer): `python tools/check_clip.py recording.ts` looks for missing frames and freezes in a file you copied off. `python tools/clip_test.py max /data/evo/recordings 15` records a 15 second test clip, checks it and deletes it from the console; it needs FTP and `recrelay` too.
 
 ## Support
 
