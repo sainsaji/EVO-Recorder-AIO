@@ -187,3 +187,9 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
     frames, 1440p59.94 + AAC, decodes without errors: pass.
     Not tested: the drive missing (falls back to the console), the time-limit notification on screen,
     the settings section while in a game, `pad.py` together with a real pad or Chiaki.
+
+41. User's recording rec_20261224_222329 (v21, High, 1440p output): started from the menu on the home
+    screen, a game launched while recording, stopped from the menu inside the game. 27.7 s, 1660
+    frames, no gaps, audio present, decodes without errors: pass. The menu showed Stop with the
+    resolution inside the game. Black for part of the game's start; not known if the game or us.
+    Still open: STARTING from the menu inside a game, and actual gameplay.
