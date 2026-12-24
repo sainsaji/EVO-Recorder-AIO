@@ -1,4 +1,4 @@
-# EVO Recording
+# EVO Recorder AIO
 
 Part of the EVO Player family. Records anything on a jailbroken PS5 (home screen and games) without a capture
 card. Firmware 13.60. GPL-3.0-or-later (contains parts of elfldr).

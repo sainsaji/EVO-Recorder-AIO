@@ -71,7 +71,7 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #define EVO_REC_HELPER_PORT 9787
 #endif
 #define REC_VERSION         9   /* include/evo_rec.h EVO_REC_VERSION */
-#define SHELLUI_AGENT_VERSION 17 /* helpers/shellui_agent.c AGENT_VERSION */
+#define SHELLUI_AGENT_VERSION 18 /* helpers/shellui_agent.c AGENT_VERSION */
 #define CONF_PATH           "/data/evo/rec_helper.conf"
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
 #define AGENT_SONY_FLAG     "/user/temp/evo_createmenu_sony"

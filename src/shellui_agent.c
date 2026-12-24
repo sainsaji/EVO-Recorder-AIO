@@ -1,5 +1,5 @@
 /*
- * shellui_agent.c - EVO Recording's agent inside SceShellUI: the PS5 Create menu's
+ * shellui_agent.c - EVO Recorder AIO's agent inside SceShellUI: the PS5 Create menu's
  * "Start Recording" records with EVO's recorder (rec_helper.c).
  *
  * rec_helper.c runs this ELF inside the SceShellUI process with elfldr's
@@ -53,7 +53,7 @@
 
 void payload_exit(int code);
 
-#define AGENT_VERSION 17   /* rec_helper.c SHELLUI_AGENT_VERSION */
+#define AGENT_VERSION 18   /* rec_helper.c SHELLUI_AGENT_VERSION */
 #ifndef LOG_PATH
 #define LOG_PATH      "/user/temp/evo_agent.log"
 #endif
@@ -192,7 +192,7 @@ static void do_toggle(void)
     if (strncmp(r, "STARTED", 7) == 0) {
         char name[96] = "", res[16] = "";
         sscanf(r, "STARTED %95s %15s", name, res);
-        toast("EVO Recording: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
+        toast("EVO Recorder AIO: started%s%s.\nCreate > Stop Recording to stop.", res[0] ? ", " : "",
               res);
     } else if (strncmp(r, "STOPPED", 7) == 0) {
         char name[96] = "";
@@ -200,9 +200,9 @@ static void do_toggle(void)
         double secs = 0;
         sscanf(r, "STOPPED %95s %d %lf", name, &frames, &secs);
         int s = (int)(secs + 0.5);
-        toast("EVO Recording: saved (%d:%02d).\nEVO > Browse > Recordings", s / 60, s % 60);
+        toast("EVO Recorder AIO: saved (%d:%02d).\nEVO > Browse > Recordings", s / 60, s % 60);
     } else {
-        toast("EVO Recording: %s", strncmp(r, "ERR ", 4) == 0 ? r + 4 : r);
+        toast("EVO Recorder AIO: %s", strncmp(r, "ERR ", 4) == 0 ? r + 4 : r);
     }
 }
 
@@ -801,7 +801,7 @@ __attribute__((used)) static MonoObject *on_label(void *self, MonoObject *obj)
     int stop = find16(t, "\"msgid_stop_recording\"") >= 0;
     if ((!stop && find16(t, "\"msgid_record_video\"") < 0) || find16(t, "textValue") >= 0)
         return obj;
-    char line[64] = "EVO Recording", orig[304], prefix[96] = "", json[900], r[256], res[16];
+    char line[64] = "EVO Recorder AIO", orig[304], prefix[96] = "", json[900], r[256], res[16];
     for (int i = 0; i < t->len; ++i)
         orig[i] = (char)t->ch[i];
     orig[t->len] = 0;
@@ -811,7 +811,7 @@ __attribute__((used)) static MonoObject *on_label(void *self, MonoObject *obj)
     /* "REC <secs> <bytes> <frames> <res> <name>" */
     if (stop && rec_request("STATUS", r, sizeof r, 300) == 0 &&
         sscanf(r, "REC %*s %*s %*s %15s", res) == 1)
-        snprintf(line, sizeof line, "EVO Recording  \\u00b7  %s 60 fps", res);
+        snprintf(line, sizeof line, "EVO Recorder AIO  \\u00b7  %s 60 fps", res);
     snprintf(json, sizeof json,
              "{\"prefix\":\"%s\",\"textValue\":\"%%0%%%%1%%\",\"values\":{\"0\":%s,"
              "\"1\":{\"textValue\":\"  \\u00b7  %s\",\"prefix\":\"%s\"}}}",

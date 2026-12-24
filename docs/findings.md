@@ -1,4 +1,4 @@
-# EVO Recording: findings
+# EVO Recorder AIO: findings
 
 Console: firmware 13.60. ShellUI never crashed; it was restarted once on purpose.
 Screens below were checked in frames recorded from the HDMI output.
@@ -143,3 +143,5 @@ line break is cut off. New elements or a logo would need the encrypted JS.
 
 Open: the same inside a game; the Start label (needs the pad to select it);
 other output modes than 1440p.
+
+Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier name.
