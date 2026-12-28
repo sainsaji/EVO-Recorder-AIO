@@ -42,7 +42,7 @@
  * <name>.info (key=value) is written last, at stop: a name without it is
  * unfinished. Capture resolution is the HDMI output mode.
  *
- * Firmware 13.60 only: a few entries are called by offset. Library code is
+ * Firmware 13.00 and 13.60: a few entries are called by offset. Library code is
  * execute-only, so offsets are only called, never read. The call sequence
  * and option layout were learned from BVRE-PS5 (GPL-3.0); this is EVO's own
  * code. One instance: a second copy cannot bind the port and exits.
@@ -83,6 +83,7 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #define AGENT_STATE_PATH    "/user/temp/evo_agent_state"
 #define AGENT_SONY_FLAG     "/user/temp/evo_createmenu_sony"
 #define SHELLUI_SETTLE_US   15000000u   /* a fresh ShellUI loads its assemblies first */
+#define FW_1300             0x1300u     /* major.minor, any build of it */
 #define FW_1360             0x13600007u
 #define LOG_PATH            "/data/evo/rec_helper.log"
 #define START_WAIT_MS       15000   /* START waits this long for the capture */
@@ -90,12 +91,14 @@ int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
 #define INIT_WAIT_MS        10000   /* sceAvcap2Initialize may hang */
 #define NO_VIDEO_US         3000000u
 
-/* 13.60 libSceResourceArbitrator.sprx: unnamed entries, offsets from the base. */
+/* libSceResourceArbitrator.sprx: unnamed entries, offsets from the base. The
+ * same on 13.00 and 13.60. */
 #define RA_OFF_REGISTER     0xdb0
 #define RA_OFF_UNREGISTER   0xee0
 #define RA_OFF_REQUEST      0x10b0
 #define RA_OFF_CHANNEL      0x1840
-/* 13.60 libSceAvcap2.sprx: GetVideoHeader has no name a payload can look up. */
+/* libSceAvcap2.sprx: GetVideoHeader has no name a payload can look up. The
+ * same on 13.00 and 13.60. */
 #define AVCAP_OFF_GETHEADER 0x1450
 
 #define RES_1080P           4u
@@ -314,12 +317,18 @@ static struct quality pick_quality(uint32_t out_mode, enum preset preset)
 
 /* The video options block is a run of small sub-records, each opened by its
  * size. Fields EVO chooses are commented; the rest are what the system's own
- * client sends. */
+ * client sends.
+ *
+ * The offsets are 13.60's. 13.00's rate control record is 8 bytes shorter at
+ * its end, so what follows it lies 8 bytes lower (tail) and so does the size
+ * of the whole block. The values the system sends are the same on both. */
 #define VOPT_BYTES 0x2e8u
-static void video_options(uint8_t *p, const struct quality *q, uint32_t out_mode)
+#define VOPT_TAIL_1300 8u
+static uint32_t g_vopt_tail;
+static void video_options(uint8_t *p, const struct quality *q, uint32_t out_mode, uint32_t tail)
 {
     memset(p, 0, VOPT_BYTES);
-    put64(p, 0x000, VOPT_BYTES);
+    put64(p, 0x000, VOPT_BYTES - tail);
     /* stream: kind, resolution, encoder, codec (0 = H.264), profile */
     put64(p, 0x008, 0x28);
     put32(p, 0x014, 2);
@@ -343,7 +352,7 @@ static void video_options(uint8_t *p, const struct quality *q, uint32_t out_mode
     put64(p, 0x088, 0x30);
     put32(p, 0x094, FPS);
     /* rate control: bitrate, budget, initial buffer (one frame), QP range */
-    put64(p, 0x0b8, 0xe8);
+    put64(p, 0x0b8, 0xe8 - tail);
     put64(p, 0x0c0, 0x20);
     put32(p, 0x0c8, q->bitrate);
     put32(p, 0x0cc, q->peak);
@@ -363,27 +372,27 @@ static void video_options(uint8_t *p, const struct quality *q, uint32_t out_mode
     put64(p, 0x188, 0x10);
     p[0x190] = 1;
     put32(p, 0x194, 1);
-    put64(p, 0x1a0, 0x50);
-    put32(p, 0x1a8, 0);
+    put64(p, 0x1a0 - tail, 0x50);
+    put32(p, 0x1a8 - tail, 0);
     /* overlay image buffer, scaled with the resolution */
-    put64(p, 0x1f0, 0xf8);
-    put64(p, 0x1f8, 0x28);
-    put32(p, 0x20c, q->img_w);
-    put32(p, 0x210, q->img_h);
-    put32(p, 0x214, q->img_pitch);
-    put64(p, 0x218, q->img_bytes);
+    put64(p, 0x1f0 - tail, 0xf8);
+    put64(p, 0x1f8 - tail, 0x28);
+    put32(p, 0x20c - tail, q->img_w);
+    put32(p, 0x210 - tail, q->img_h);
+    put32(p, 0x214 - tail, q->img_pitch);
+    put64(p, 0x218 - tail, q->img_bytes);
     /* colour coefficients: all "default" */
-    put64(p, 0x220, 0x88);
-    memset(p + 0x228, 0xff, 0x80);
+    put64(p, 0x220 - tail, 0x88);
+    memset(p + 0x228 - tail, 0xff, 0x80);
     /* output mode as GetVideoOutMode reported it */
-    put32(p, 0x2a8, out_mode);
-    put32(p, 0x2ac, 2);
-    put64(p, 0x2b0, 0x10);
-    put32(p, 0x2b8, 1);
-    p[0x2bc] = 1;
-    put64(p, 0x2c0, 0x10);
-    p[0x2c8] = 1;
-    put32(p, 0x2cc, 110);
+    put32(p, 0x2a8 - tail, out_mode);
+    put32(p, 0x2ac - tail, 2);
+    put64(p, 0x2b0 - tail, 0x10);
+    put32(p, 0x2b8 - tail, 1);
+    p[0x2bc - tail] = 1;
+    put64(p, 0x2c0 - tail, 0x10);
+    p[0x2c8 - tail] = 1;
+    put32(p, 0x2cc - tail, 110);
 }
 
 /* AAC-LC 48 kHz stereo, 128 kbit/s */
@@ -1217,7 +1226,7 @@ static void session(void)
     }
 
     static uint8_t vopt[VOPT_BYTES];
-    video_options(vopt, &q, mode);
+    video_options(vopt, &q, mode, g_vopt_tail);
     int64_t vh = 0;
     rc = g_av.open_video(&vh, vopt, 0);
     if (rc < 0 || !vh) {
@@ -1928,15 +1937,19 @@ int main(void)
     }
     uint32_t fw = kernel_get_fw_version();
     LOG("rec helper v%d pid=%d fw=%08x", REC_VERSION, getpid(), fw);
-    if (fw != FW_1360) {
-        set_error("firmware %x is not supported (13.60 only)", fw >> 16);
+    int fw_1300 = fw >> 16 == FW_1300;
+    int fw_ok = fw_1300 || fw == FW_1360;
+    if (fw_1300)
+        g_vopt_tail = VOPT_TAIL_1300;
+    if (!fw_ok) {
+        set_error("firmware %x is not supported (13.00 and 13.60 only)", fw >> 16);
         g_broken = 1;
     } else if (bind_libraries() != 0) {
         set_error("capture libraries unavailable");
         g_broken = 1;
     }
     conf_load();
-    if (fw == FW_1360) {
+    if (fw_ok) {
         pthread_t w;
         if (pthread_create(&w, NULL, shellui_watch, NULL) == 0)
             pthread_detach(w);
