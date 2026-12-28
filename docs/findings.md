@@ -240,3 +240,15 @@ Project renamed to EVO Recorder AIO (agent v18); entries above use the earlier n
       keyframes at most 1156 KB of 1984, 55.5 Mbit/s = 25.0 GB/hour: **pass**, 51's fix works.
     - High, running on foot (rec_20261224_231349): 23.9 s, 1436 of 1436 frames, no freezes, sound fine,
       decodes, keyframes at most 237 KB of 1024, 18.5 Mbit/s = 8.3 GB/hour: **pass**. Not driving.
+
+## Firmware 13.00
+
+Read from 13.00's own libraries and tried on a console that reports `13000040`.
+
+- The five entries called by offset (four in `libSceResourceArbitrator.sprx`, `GetVideoHeader` in
+  `libSceAvcap2.sprx`) are at the same places as on 13.60 and take the same arguments.
+- The video header (0x1a8 bytes) and the audio options (0x38 bytes) have the same size.
+- The video options are 0x2e0 bytes, not 0x2e8. The rate control record at 0x0b8 is 0xe0 long instead of 0xe8:
+  it lacks the last 8 bytes, so every record after it lies 8 bytes lower. The system's own capture service writes
+  the same values there on 13.00 as the recorder does on 13.60.
+- All of the agent's hooks went in: start, stop, the button's state, the label, the settings section, the pad.

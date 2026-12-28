@@ -2,7 +2,7 @@
 
 **A screen recorder for jailbroken PS5, built into the console's own Create menu.** It records what the PS5 sends to the TV, without a capture card. Part of the [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) family.
 
-Firmware **13.60** only. **[Download](https://github.com/sainsaji/EVO-Recorder-AIO/releases)** (beta)
+Firmware **13.00** and **13.60**. **[Download](https://github.com/sainsaji/EVO-Recorder-AIO/releases)** (beta)
 
 ![The Create menu with Start New Recording selected, labelled EVO Recorder AIO](docs/images/start.png)
 
@@ -46,7 +46,7 @@ The menu shows these sizes next to each choice, and the notification at the end 
 
 ## Install
 
-You need a PS5 on firmware **13.60**, jailbroken, with an ELF loader running (port 9021). EVO Player is not required.
+You need a PS5 on firmware **13.00** or **13.60**, jailbroken, with an ELF loader running (port 9021). EVO Player is not required.
 
 1. Download `EVO-Recorder-AIO-<version>.elf` from the [releases page](https://github.com/sainsaji/EVO-Recorder-AIO/releases).
 2. Send it to the console with any payload sender, or from a computer on the same network: `nc -q0 <console IP> 9021 < EVO-Recorder-AIO-<version>.elf`
